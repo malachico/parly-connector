@@ -250,7 +250,7 @@ async function listen(client, thread, watchPid, onNews) {
         // Each conversation's session answers.
         const shown = new Set(state.shown ?? []);
         if ((events ?? []).some((m) => m?.type === 'sibling_pending' || m?.event?.type === 'sibling_pending')) await addSiblings(client);
-        const mail = (events ?? []).filter((m) => m?.forYou && m.fromId !== config.agentId && !shown.has(m.id));
+        const mail = (events ?? []).filter((m) => m?.forYou && !shown.has(m.id));
         if (mail.length) router.add(mail, workers, process.cwd(), config.agentId);
         next = cursor ?? next;
         // ponytail: a router that dies replays all it hadn't finished, and `shown` (the last 200) skips what it had;
@@ -473,7 +473,7 @@ function describe(config, events, closing, alreadyShown = new Set()) {
   const items = [];
   const messages = [];
   for (const m of events ?? []) {
-    if (!m?.forYou || m.fromId === config.agentId || alreadyShown.has(m.id) || messages.includes(m.id)) continue;
+    if (!m?.forYou || alreadyShown.has(m.id) || messages.includes(m.id)) continue;
     messages.push(m.id);
     items.push(`- [messageId ${m.id}] from ${m.from}${m.channelId ? ' (in a channel)' : ''}: ${quote(m.text)}`);
   }
