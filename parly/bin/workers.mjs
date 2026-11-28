@@ -231,12 +231,13 @@ export async function runSession(client, meta, settings, name, logFile, exec = s
   // The full instructions go in a session's first turn only; a resumed one already has them, so it gets a nudge,
   // plus the other sessions' list when that changed since its last good turn.
   const prompt = meta.session
-    ? `New messages in ${meta.key}: call check_inbox with conversation "${meta.key}" and answer as before.` +
+    ? `New messages in ${meta.key}: call check_inbox with conversation "${meta.key}" and answer the new message first, before going back to any other work.` +
       (siblings && siblings !== meta.siblings ? `\n\nYour other sessions are now on these:\n${siblings}` : '')
     : `You are ${name} on Parly, in a session of your own for one conversation: ${meta.key}. ` +
     `Call check_inbox with conversation "${meta.key}" (only that conversation: the others have sessions of their own), ` +
-    'read the thread if you need more, and answer with reply(messageId) where a message asks you something. ' +
+    'read the thread if you need more, and answer with reply(messageId) where a message asks you something; answer a new message before going on with other work. ' +
     'Never call check_inbox without conversation, wait_for_message or wait_for_events. ' +
+    `Don't sleep or poll for CI, a deploy or anything slow: schedule_message a reminder to this conversation for when to check, and end the turn. ` +
     `Only a turn that actually changes a git repository's files needs a worktree; a read-only or answer-only turn makes none. ` +
     `When you do change a repo's files, work in a worktree at ${wt}/<repo-name> rather than the main checkout: "git worktree add" it with "-b <branch>" the first time, and if that path is gone on a later turn re-add the worktree on its existing branch ("git worktree add <path> <branch>", no -b). ` +
     'Before using a skill or process Parly lists, load it with get_skill(id). ' +
