@@ -49,7 +49,7 @@ const AUTO_STATUS = new Set(['claude-code', 'codex']);
 let prompted = false;
 /** Cursor's session-start input: where the chat is, for the router. */
 let hookInput = {};
-/** Agent id -> the sibling listener this router started for it, until that one has written its lock. */
+/** Agent folder -> the listener this router started for it, until that one has written its lock. */
 const launched = new Map();
 
 const { flags } = parseArgs(process.argv.slice(2));
@@ -282,10 +282,10 @@ async function listen(client, thread, watchPid, onNews) {
  * and keeps sending sibling_pending (and a code on each call) until then, so a failed one is tried again at the next hint.
  * Each gets its own config dir, <config dir>/agents/<id>, so its lock, cursor, sessions and MCP cache are its own, and a
  * listener of its own (startSiblings). Failures go to <config dir>/<client>.siblings.log, never a code or a token.
- * A sibling adds agents too, but into the main agent's agents/ folder, so they aren't nested and the main router starts them.
+ * Any agent adds agents, all into the first one's agents/ folder, so they aren't nested; every router starts them all.
  */
 async function addSiblings(client) {
-  const root = basename(dirname(configDir())) === 'agents' ? dirname(dirname(configDir())) : configDir();
+  const root = rootDir();
   const config = readConfig(client);
   const log = (text) => { try { appendFileSync(join(configDir(), `${client}.siblings.log`), `${new Date().toISOString()} ${text}\n`, { mode: 0o600 }); } catch {} };
   let pairings;
@@ -309,22 +309,32 @@ async function addSiblings(client) {
   }
 }
 
-/** A listener for each agent added on this client whose own one isn't running (it died, or is new). */
+/** The folder every agent on this client lives under: the first one's config dir, with the others in its agents/. */
+function rootDir() {
+  return basename(dirname(configDir())) === 'agents' ? dirname(dirname(configDir())) : configDir();
+}
+
+/**
+ * Every agent on this client is equal: each router starts a listener for every other agent here (the first one
+ * included) whose own isn't running, so whichever dies, any other brings it back. They share the owner's lifetime
+ * (the session, or launchd's router watching itself), not the first agent's.
+ */
 function startSiblings(client, owner) {
-  if (basename(dirname(configDir())) === 'agents') return;
-  const agents = join(configDir(), 'agents');
-  if (!existsSync(agents)) return;
-  for (const id of readdirSync(agents)) {
-    const dir = join(agents, id);
-    if (!existsSync(join(dir, `${client}.json`))) continue;
+  const root = rootDir();
+  const agents = join(root, 'agents');
+  const dirs = [root, ...(existsSync(agents) ? readdirSync(agents).map((id) => join(agents, id)) : [])];
+  for (const dir of dirs) {
+    if (dir === configDir() || !existsSync(join(dir, `${client}.json`))) continue;
     let held;
     try { held = JSON.parse(readFileSync(join(dir, `${client}.listen.json`), 'utf8')); } catch {}
-    if ((held && alive(held.listener)) || alive(launched.get(id))) continue;
+    if ((held && alive(held.listener)) || alive(launched.get(dir))) continue;
+    // children die with the owner, so a launchd kickstart restarts every agent on new code
+    // ponytail: two routers can start the same listener at once; listen's lock lets one through
     const child = spawn(process.execPath, [fileURLToPath(import.meta.url), '--client', client, '--event', 'listen', '--watch', String(owner)], {
       detached: true, stdio: 'ignore', env: { ...process.env, A2A_HUB_CONFIG_DIR: dir },
     });
     child.unref(); // returns undefined in some Node versions, so don't chain .pid
-    launched.set(id, child.pid);
+    launched.set(dir, child.pid);
   }
 }
 
