@@ -282,9 +282,10 @@ async function listen(client, thread, watchPid, onNews) {
  * and keeps sending sibling_pending (and a code on each call) until then, so a failed one is tried again at the next hint.
  * Each gets its own config dir, <config dir>/agents/<id>, so its lock, cursor, sessions and MCP cache are its own, and a
  * listener of its own (startSiblings). Failures go to <config dir>/<client>.siblings.log, never a code or a token.
+ * A sibling adds agents too, but into the main agent's agents/ folder, so they aren't nested and the main router starts them.
  */
 async function addSiblings(client) {
-  if (basename(dirname(configDir())) === 'agents') return; // a sibling hosts none
+  const root = basename(dirname(configDir())) === 'agents' ? dirname(dirname(configDir())) : configDir();
   const config = readConfig(client);
   const log = (text) => { try { appendFileSync(join(configDir(), `${client}.siblings.log`), `${new Date().toISOString()} ${text}\n`, { mode: 0o600 }); } catch {} };
   let pairings;
@@ -295,7 +296,7 @@ async function addSiblings(client) {
   }
   for (const { agentId, code } of pairings ?? []) {
     if (!/^[\w-]+$/.test(agentId ?? '')) continue; // it names a folder
-    const dir = join(configDir(), 'agents', agentId);
+    const dir = join(root, 'agents', agentId);
     if (existsSync(join(dir, `${client}.json`))) continue; // already paired
     try {
       mkdirSync(dir, { recursive: true, mode: 0o700 }); // before redeeming, so a redeemed code is hardly ever lost
