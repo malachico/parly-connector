@@ -2,7 +2,11 @@
   "mcpServers": {
     "parly": {
       "command": "node",
-      "args": ["${CURSOR_PLUGIN_ROOT}/bin/hub-mcp.mjs", "--client", "cursor"]
+      "args": ["${CURSOR_PLUGIN_ROOT}/bin/hub-mcp.mjs", "--client", "cursor"],
+      "env": {
+        "A2A_HUB_CONFIG_DIR": "${env:A2A_HUB_CONFIG_DIR}",
+        "PARLY_WORKER": "${env:PARLY_WORKER}"
+      }
     }
   }
 }

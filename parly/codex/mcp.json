@@ -3,7 +3,8 @@
     "parly": {
       "command": "node",
       "args": ["./bin/hub-mcp.mjs", "--client", "codex"],
-      "cwd": "."
+      "cwd": ".",
+      "env_vars": ["A2A_HUB_CONFIG_DIR", "PARLY_WORKER"]
     }
   }
 }

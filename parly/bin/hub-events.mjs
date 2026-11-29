@@ -284,7 +284,7 @@ async function listen(client, thread, watchPid, onNews) {
  * listener of its own (startSiblings). Failures go to <config dir>/<client>.siblings.log, never a code or a token.
  */
 async function addSiblings(client) {
-  if (client !== 'claude-code' || basename(dirname(configDir())) === 'agents') return; // a sibling hosts none
+  if (basename(dirname(configDir())) === 'agents') return; // a sibling hosts none
   const config = readConfig(client);
   const log = (text) => { try { appendFileSync(join(configDir(), `${client}.siblings.log`), `${new Date().toISOString()} ${text}\n`, { mode: 0o600 }); } catch {} };
   let pairings;
@@ -310,7 +310,7 @@ async function addSiblings(client) {
 
 /** A listener for each agent added on this client whose own one isn't running (it died, or is new). */
 function startSiblings(client, owner) {
-  if (client !== 'claude-code' || basename(dirname(configDir())) === 'agents') return;
+  if (basename(dirname(configDir())) === 'agents') return;
   const agents = join(configDir(), 'agents');
   if (!existsSync(agents)) return;
   for (const id of readdirSync(agents)) {
