@@ -225,7 +225,7 @@ export const cantResume = (text) =>
   /No conversation found|\b(chat|session|conversation)( id)?( [\w:-]+)? (was )?(not found|does not exist|doesn't exist|no longer exists)|\b(can ?not|can't|could not|couldn't|unable to|failed to) (find|resume|load) (the |that |this )?(chat|session|conversation)\b/i.test(text);
 
 /** One turn of the conversation's session; resumes the one it had. Updates `meta.session` and `meta.siblings`. */
-export async function runSession(client, meta, settings, name, logFile, exec = spawnAsync) {
+export async function runSession(client, meta, settings, name, logFile, exec = spawnAsync, fullWindow = false) {
   const siblings = otherSessions(client, meta.key).map((o) => `- ${o.key}: ${o.from}: "${o.text}" (${o.at})`).join('\n');
   const wt = worktreeDir(meta);
   // The full instructions go in a session's first turn only; a resumed one already has them, so it gets a nudge,
@@ -282,7 +282,11 @@ export async function runSession(client, meta, settings, name, logFile, exec = s
     args = ['-p', '--output-format', 'json', '--permission-mode', settings.permissionMode, resume ? '--resume' : '--session-id', meta.session, prompt];
   }
   // background tasks keep `claude -p` alive after its turn ends, so the conversation stays busy and new @mentions queue for up to RUN_TIMEOUT_MS
-  const r = await exec(bin, args, { cwd, env: client === 'cursor' ? env : { ...env, CLAUDE_CODE_AUTO_COMPACT_WINDOW: AUTO_COMPACT_WINDOW, CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: '1' }, encoding: 'utf8', timeout: RUN_TIMEOUT_MS, maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+  // fullWindow: omit the 80k cap (delete, don't set undefined — spawn stringifies undefined to "undefined")
+  const claudeEnv = { ...env, CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: '1' };
+  if (fullWindow) delete claudeEnv.CLAUDE_CODE_AUTO_COMPACT_WINDOW;
+  else claudeEnv.CLAUDE_CODE_AUTO_COMPACT_WINDOW = AUTO_COMPACT_WINDOW;
+  const r = await exec(bin, args, { cwd, env: client === 'cursor' ? env : claudeEnv, encoding: 'utf8', timeout: RUN_TIMEOUT_MS, maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
   log(String(r.stdout ?? '') + String(r.stderr ?? ''));
   let out;
   try {
@@ -292,12 +296,13 @@ export async function runSession(client, meta, settings, name, logFile, exec = s
   if (r.status !== 0 || !out || out.is_error) {
     // A session that can't be resumed (deleted, another machine) starts over next time.
     if (resume && cantResume(String(r.stderr ?? '') + String(out?.result ?? ''))) delete meta.session;
-    // A Claude session too big to compact fails every turn (autocompact_thrashing): start over and answer from a fresh one.
+    // Context that refills the 80k window right after each compact fails the turn ("Autocompact is thrashing", code autocompact_thrashing):
+    // a long session, or one task that reads more than that. Answer once more from a fresh session on the model's full window.
     // ponytail: resets on that failure only; add a size/age cap if sessions start thrashing unnoticed.
-    if (resume && client === 'claude-code' && /autocompact_thrashing/i.test(String(r.stderr ?? '') + String(out?.result ?? ''))) {
+    if (!fullWindow && client === 'claude-code' && /autocompact[_ ](is )?thrashing/i.test(String(r.stderr ?? '') + String(out?.result ?? ''))) {
       delete meta.session;
       delete meta.siblings;
-      return runSession(client, meta, settings, name, logFile, exec);
+      return runSession(client, meta, settings, name, logFile, exec, true);
     }
     if (client === 'cursor' && /log ?in|authenticat/i.test(String(r.stderr ?? '') + String(r.stdout ?? ''))) return { ok: false, problem: "Cursor's agent CLI isn't signed in on this machine: run `agent login`" };
     return { ok: false, problem: out?.result || (r.error ? r.error.message : `${client === 'cursor' ? 'agent' : 'claude'} exited with ${r.status}`) };
