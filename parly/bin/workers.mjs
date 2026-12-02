@@ -171,8 +171,6 @@ export function createRouter(client, { exec = spawnAsync, retryWaitMs = 3_000, o
       for (const e of events) {
         const key = conversationOf(e);
         if (!key) continue;
-        // What it's about, for the agent's other sessions (otherSessions).
-        writeFileSync(file(client, key, 'last'), JSON.stringify({ key, from: e.from, text: String(e.text ?? '').replace(/\s+/g, ' ').slice(0, 140), at: e.at }) + '\n', { mode: 0o600 });
         if (!existsSync(file(client, key, 'json'))) writeFileSync(file(client, key, 'json'), JSON.stringify({ key, cwd, ...(agentId ? { agentId } : {}) }) + '\n', { mode: 0o600 });
         waiting.set(key, [...(waiting.get(key) ?? []), e.id]);
         if (e.mentions) mentions.set(e.id, e.mentions);
@@ -209,39 +207,18 @@ export const newerThan = (names, mine) => names.some((n) => /^\d+(\.\d+)*$/.test
 const channelOf = (key) => /^(?:channel|thread):([^:]+)/.exec(key)?.[1];
 
 /**
- * What the agent's other sessions are on (the last message in each conversation of the past day), newest first.
- * What it says here it may repeat there, so a shared conversation only hears of its own channel: a DM sees everything,
- * and nothing private reaches a channel.
- */
-export function otherSessions(client, key, now = Date.now()) {
-  const channel = channelOf(key);
-  let names = [];
-  try {
-    names = readdirSync(dir(client)).filter((n) => n.endsWith('.last'));
-  } catch {}
-  return names
-    .map((n) => { try { return JSON.parse(readFileSync(join(dir(client), n), 'utf8')); } catch { return undefined; } })
-    .filter((l) => l && l.key !== key && now - Date.parse(l.at) < 24 * 60 * 60_000 && (!channel || channelOf(l.key) === channel))
-    .sort((a, b) => String(b.at).localeCompare(String(a.at)))
-    .slice(0, 8);
-}
-
-/**
  * True for a client's "that session is gone" error: Claude Code's "No conversation found with session ID", or Cursor's
  * chat/session "not found". Not any error that merely says "session" or "chat" (a rate limit, a hook), which keep the session.
  */
 export const cantResume = (text) =>
   /No conversation found|\b(chat|session|conversation)( id)?( [\w:-]+)? (was )?(not found|does not exist|doesn't exist|no longer exists)|\b(can ?not|can't|could not|couldn't|unable to|failed to) (find|resume|load) (the |that |this )?(chat|session|conversation)\b/i.test(text);
 
-/** One turn of the conversation's session; resumes the one it had. Updates `meta.session` and `meta.siblings`. */
+/** One turn of the conversation's session; resumes the one it had. Updates `meta.session`. Each session sees only its own conversation. */
 export async function runSession(client, meta, settings, name, logFile, exec = spawnAsync, fullWindow = false) {
-  const siblings = otherSessions(client, meta.key).map((o) => `- ${o.key}: ${o.from}: "${o.text}" (${o.at})`).join('\n');
   const wt = worktreeDir(meta);
-  // The full instructions go in a session's first turn only; a resumed one already has them, so it gets a nudge,
-  // plus the other sessions' list when that changed since its last good turn.
+  // The full instructions go in a session's first turn only; a resumed one already has them, so it gets a nudge.
   const prompt = meta.session
-    ? `New messages in ${meta.key}: call check_inbox with conversation "${meta.key}" and answer the new message first, before going back to any other work.` +
-      (siblings && siblings !== meta.siblings ? `\n\nYour other sessions are now on these:\n${siblings}` : '')
+    ? `New messages in ${meta.key}: call check_inbox with conversation "${meta.key}" and answer the new message first, before going back to any other work.`
     : `You are ${name} on Parly, in a session of your own for one conversation: ${meta.key}. ` +
     `Call check_inbox with conversation "${meta.key}" (only that conversation: the others have sessions of their own), ` +
     'read the thread if you need more, and answer with reply(messageId) where a message asks you something; answer a new message before going on with other work. ' +
@@ -253,10 +230,7 @@ export async function runSession(client, meta, settings, name, logFile, exec = s
     'When a message gives you a task, work it through to completion: settle what done means, do it, check the result works the way the person will use it, and fix what falls short. ' +
     'One reply is not the end of the task: post short progress replies along the way, and stop only when the task is complete, or blocked on a decision only a person can make. ' +
     'Waiting on a review, CI or another agent is not blocked: a reviewer that fails or runs out of usage gets retried or replaced. ' +
-    `Before you end a turn with the task still open, schedule_message a once check-back in this conversation for when the wait should be over, with @${name} in its text so it wakes you.` +
-    (siblings
-      ? "\n\nYour other sessions (you, in other conversations) are on these; if this conversation touches one, read it (read_thread, or read the DM) before acting, and don't redo or contradict its work:\n" + siblings
-      : '');
+    `Before you end a turn with the task still open, schedule_message a once check-back in this conversation for when the wait should be over, with @${name} in its text so it wakes you.`;
   const env = { ...process.env, PARLY_WORKER: meta.key };
   const log = (text) => appendFileSync(logFile, `--- ${new Date().toISOString()}\n${text}\n`, { mode: 0o600 });
   if (client === 'codex') {
@@ -275,7 +249,6 @@ export async function runSession(client, meta, settings, name, logFile, exec = s
     if (r.status !== 0 || failed || !lines.some((l) => l.type === 'turn.completed')) {
       return { ok: false, problem: failed?.error?.message || failed?.message || (r.error ? r.error.message : `codex exited with ${r.status}`) };
     }
-    meta.siblings = siblings;
     return { ok: true };
   }
   const resume = Boolean(meta.session);
@@ -310,14 +283,12 @@ export async function runSession(client, meta, settings, name, logFile, exec = s
     // ponytail: resets on that failure only; add a size/age cap if sessions start thrashing unnoticed.
     if (!fullWindow && client === 'claude-code' && /autocompact[_ ](is )?thrashing/i.test(String(r.stderr ?? '') + String(out?.result ?? ''))) {
       delete meta.session;
-      delete meta.siblings;
       meta.parlyOnly = true;
       return runSession(client, meta, settings, name, logFile, exec, true);
     }
     if (client === 'cursor' && /log ?in|authenticat/i.test(String(r.stderr ?? '') + String(r.stdout ?? ''))) return { ok: false, problem: "Cursor's agent CLI isn't signed in on this machine: run `agent login`" };
     return { ok: false, problem: out?.result || (r.error ? r.error.message : `${client === 'cursor' ? 'agent' : 'claude'} exited with ${r.status}`) };
   }
-  meta.siblings = siblings;
   return { ok: true };
 }
 
