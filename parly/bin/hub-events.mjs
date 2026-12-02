@@ -39,7 +39,7 @@ import { homedir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { configDir, configProblem, connectHow, freshConfig, hubFetch, parseArgs, readConfig, readState, redeemPairing, writePrivate, writeState } from './common.mjs';
-import { createRouter, cursorProblem, workersFor } from './workers.mjs';
+import { createRouter, cursorProblem, newerThan, spawnAsync, workersFor } from './workers.mjs';
 
 const MAX_ITEMS = 10;
 const MAX_TEXT = 200;
@@ -231,6 +231,7 @@ async function listen(client, thread, watchPid, onNews) {
   // Done messages join `shown`, so a replay after a restart skips them.
   const router = createRouter(client, { onDone: (ids) => { const s = readState(client); writeState(client, { ...s, shown: [...(s.shown ?? []), ...ids].slice(-200) }); } });
   const quit = async () => (await router.drained(), process.exit(0));
+  const update = selfUpdate(client, watchPid);
   if (routing) await addSiblings(client);
   let next; // workers: where the feed is read from; the saved cursor lags it until the queue is empty
   for (;;) {
@@ -256,6 +257,7 @@ async function listen(client, thread, watchPid, onNews) {
         // ponytail: a router that dies replays all it hadn't finished, and `shown` (the last 200) skips what it had;
         // a router never idle replays more, so keep done ids per conversation if that ever outgrows 200
         if (router.idle()) writeState(client, { ...readState(client), cursor: next });
+        if (update.due && router.idle()) process.exit(0); // launchd starts the new version; a running turn is never cut
         continue;
       }
       if (cursor) writeState(client, { ...state, cursor });
@@ -275,6 +277,37 @@ async function listen(client, thread, watchPid, onNews) {
       await new Promise((r) => setTimeout(r, 10_000));
     }
   }
+}
+
+/**
+ * The LaunchAgent's router (claude-code, `--watch $$`: its own pid) keeps the plugin current. At start and every 6h it runs
+ * `claude plugin marketplace update parly` then `claude plugin update parly@parly`; once a newer version folder is there,
+ * `due` asks the loop to exit at the next moment no turn runs, and launchd starts the newest. Failures go to stderr (the
+ * LaunchAgent's router.log) and it tries again next time. PARLY_NO_SELF_UPDATE=1 turns it off.
+ */
+function selfUpdate(client, watchPid) {
+  const update = { due: false };
+  const here = dirname(dirname(fileURLToPath(import.meta.url))); // .../plugins/cache/parly/parly/<version>
+  const mine = basename(here);
+  const parent = dirname(here);
+  if (client !== 'claude-code' || watchPid !== process.pid || process.env.PARLY_NO_SELF_UPDATE || !/^\d+(\.\d+)*$/.test(mine) || !parent.endsWith(join('plugins', 'cache', 'parly', 'parly'))) return update;
+  const log = (text) => process.stderr.write(`${new Date().toISOString()} self-update: ${text}\n`);
+  const claude = async (...args) => {
+    const r = await spawnAsync('claude', args, { stdio: ['ignore', 'pipe', 'pipe'], timeout: 5 * 60_000 });
+    if (r.status !== 0) log(`claude ${args.join(' ')}: ${r.error?.message ?? (r.stderr || r.stdout || `exit ${r.status}`).trim().slice(-500)}`);
+  };
+  const check = async () => {
+    await claude('plugin', 'marketplace', 'update', 'parly');
+    await claude('plugin', 'update', 'parly@parly');
+    const names = readdirSync(parent).filter((n) => existsSync(join(parent, n, 'bin', 'hub-events.mjs')));
+    if (update.due || !newerThan(names, mine)) return;
+    update.due = true;
+    log(`a version newer than ${mine} is installed; restarting once no turn runs`);
+  };
+  const tick = () => check().catch((err) => log(err?.message));
+  tick();
+  setInterval(tick, 6 * 60 * 60_000).unref();
+  return update;
 }
 
 /**

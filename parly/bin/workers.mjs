@@ -196,6 +196,9 @@ export function spawnAsync(bin, args, opts) {
   });
 }
 
+/** Whether a version folder in `names` is newer than `mine`, ordered as the LaunchAgent's `sort -V` picks the newest. */
+export const newerThan = (names, mine) => names.some((n) => /^\d+(\.\d+)*$/.test(n) && n.localeCompare(mine, undefined, { numeric: true }) > 0);
+
 /** The channel a channel or thread conversation is in; undefined for anything private. */
 const channelOf = (key) => /^(?:channel|thread):([^:]+)/.exec(key)?.[1];
 
