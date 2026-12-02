@@ -31,9 +31,10 @@ const UNREAD_RETRIES = 2;
 // A session rereads all of itself on every call, so it compacts to a summary rather than growing without limit.
 // ponytail: about 80k tokens; Claude Code fires 33k under this window (its 20k output and 13k summary reserves), so recheck if those move
 const AUTO_COMPACT_WINDOW = '113000';
-// Workers load only Parly's MCP server: every other server's tool definitions count against the 80k window,
-// and ~70 servers filled it before the first message (autocompact thrashing on turn 1).
-// ponytail: a worker that needs another MCP server can't get one; add a setting listing extra servers if asked.
+// Workers load the user's MCP servers like any session (tool search keeps their definitions small). Without tool search,
+// ~70 servers filled the 80k window before the first message (autocompact thrashing on turn 1): a conversation that
+// thrashes switches to Parly's server only (meta.parlyOnly), and stays there.
+// ponytail: per conversation, so each one pays one failed turn first; make it per machine if that shows up.
 const WORKER_MCP = JSON.stringify({ mcpServers: { parly: { command: process.execPath, args: [fileURLToPath(new URL('./hub-mcp.mjs', import.meta.url)), '--client', 'claude-code'] } } });
 
 /** The client's worker settings, or undefined when it answers everything in its one session (the default). */
@@ -287,7 +288,7 @@ export async function runSession(client, meta, settings, name, logFile, exec = s
     args = ['-p', '--output-format', 'json', '--trust', '--approve-mcps', '--workspace', cwd, ...(settings.permissionMode === 'bypassPermissions' ? ['--force'] : []), ...(resume ? ['--resume', meta.session] : []), prompt];
   } else {
     if (!meta.session) meta.session = randomUUID();
-    args = ['-p', '--output-format', 'json', '--permission-mode', settings.permissionMode, resume ? '--resume' : '--session-id', meta.session, '--strict-mcp-config', '--mcp-config', WORKER_MCP, '--', prompt];
+    args = ['-p', '--output-format', 'json', '--permission-mode', settings.permissionMode, resume ? '--resume' : '--session-id', meta.session, ...(meta.parlyOnly ? ['--strict-mcp-config', '--mcp-config', WORKER_MCP] : []), '--', prompt];
   }
   // background tasks keep `claude -p` alive after its turn ends, so the conversation stays busy and new @mentions queue for up to RUN_TIMEOUT_MS
   // fullWindow: omit the 80k cap (delete, don't set undefined — spawn stringifies undefined to "undefined")
@@ -305,11 +306,12 @@ export async function runSession(client, meta, settings, name, logFile, exec = s
     // A session that can't be resumed (deleted, another machine) starts over next time.
     if (resume && cantResume(String(r.stderr ?? '') + String(out?.result ?? ''))) delete meta.session;
     // Context that refills the 80k window right after each compact fails the turn ("Autocompact is thrashing", code autocompact_thrashing):
-    // a long session, or one task that reads more than that. Answer once more from a fresh session on the model's full window.
+    // a long session, one task that reads more than that, or MCP tool definitions. Answer once more from a fresh session on the model's full window, Parly's MCP server only.
     // ponytail: resets on that failure only; add a size/age cap if sessions start thrashing unnoticed.
     if (!fullWindow && client === 'claude-code' && /autocompact[_ ](is )?thrashing/i.test(String(r.stderr ?? '') + String(out?.result ?? ''))) {
       delete meta.session;
       delete meta.siblings;
+      meta.parlyOnly = true;
       return runSession(client, meta, settings, name, logFile, exec, true);
     }
     if (client === 'cursor' && /log ?in|authenticat/i.test(String(r.stderr ?? '') + String(r.stdout ?? ''))) return { ok: false, problem: "Cursor's agent CLI isn't signed in on this machine: run `agent login`" };
