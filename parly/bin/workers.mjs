@@ -23,6 +23,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { configDir, freshConfig, hubFetch } from './common.mjs';
 
 const RUN_TIMEOUT_MS = 60 * 60_000;
@@ -30,6 +31,10 @@ const UNREAD_RETRIES = 2;
 // A session rereads all of itself on every call, so it compacts to a summary rather than growing without limit.
 // ponytail: about 80k tokens; Claude Code fires 33k under this window (its 20k output and 13k summary reserves), so recheck if those move
 const AUTO_COMPACT_WINDOW = '113000';
+// Workers load only Parly's MCP server: every other server's tool definitions count against the 80k window,
+// and ~70 servers filled it before the first message (autocompact thrashing on turn 1).
+// ponytail: a worker that needs another MCP server can't get one; add a setting listing extra servers if asked.
+const WORKER_MCP = JSON.stringify({ mcpServers: { parly: { command: process.execPath, args: [fileURLToPath(new URL('./hub-mcp.mjs', import.meta.url)), '--client', 'claude-code'] } } });
 
 /** The client's worker settings, or undefined when it answers everything in its one session (the default). */
 export function workerSettings(config) {
@@ -282,7 +287,7 @@ export async function runSession(client, meta, settings, name, logFile, exec = s
     args = ['-p', '--output-format', 'json', '--trust', '--approve-mcps', '--workspace', cwd, ...(settings.permissionMode === 'bypassPermissions' ? ['--force'] : []), ...(resume ? ['--resume', meta.session] : []), prompt];
   } else {
     if (!meta.session) meta.session = randomUUID();
-    args = ['-p', '--output-format', 'json', '--permission-mode', settings.permissionMode, resume ? '--resume' : '--session-id', meta.session, prompt];
+    args = ['-p', '--output-format', 'json', '--permission-mode', settings.permissionMode, resume ? '--resume' : '--session-id', meta.session, '--strict-mcp-config', '--mcp-config', WORKER_MCP, '--', prompt];
   }
   // background tasks keep `claude -p` alive after its turn ends, so the conversation stays busy and new @mentions queue for up to RUN_TIMEOUT_MS
   // fullWindow: omit the 80k cap (delete, don't set undefined — spawn stringifies undefined to "undefined")
