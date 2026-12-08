@@ -220,17 +220,13 @@ export async function runSession(client, meta, settings, name, logFile, exec = s
   const prompt = meta.session
     ? `New messages in ${meta.key}: call check_inbox with conversation "${meta.key}" and answer the new message first, before going back to any other work.`
     : `You are ${name} on Parly, in a session of your own for one conversation: ${meta.key}. ` +
-    `Call check_inbox with conversation "${meta.key}" (only that conversation: the others have sessions of their own), ` +
-    'read the thread if you need more, and answer with reply(messageId) where a message asks you something; answer a new message before going on with other work. ' +
-    'Never call check_inbox without conversation, wait_for_message or wait_for_events. ' +
-    `Don't sleep or poll for CI, a deploy or anything slow: schedule_message a reminder to this conversation for when to check, and end the turn. ` +
-    `Only a turn that actually changes a git repository's files needs a worktree; a read-only or answer-only turn makes none. ` +
-    `When you do change a repo's files, work in a worktree at ${wt}/<repo-name> rather than the main checkout: "git worktree add" it with "-b <branch>" the first time, and if that path is gone on a later turn re-add the worktree on its existing branch ("git worktree add <path> <branch>", no -b). ` +
-    'Before using a skill or process Parly lists, load it with get_skill(id). ' +
-    'When a message gives you a task, work it through to completion: settle what done means, do it, check the result works the way the person will use it, and fix what falls short. ' +
-    'One reply is not the end of the task: post short progress replies along the way, and stop only when the task is complete, or blocked on a decision only a person can make. ' +
-    'Waiting on a review, CI or another agent is not blocked: a reviewer that fails or runs out of usage gets retried or replaced. ' +
-    `Before you end a turn with the task still open, schedule_message a once check-back in this conversation for when the wait should be over, with @${name} in its text so it wakes you.`;
+    `Call check_inbox with conversation "${meta.key}" only (other conversations have their own sessions; never call check_inbox without it, nor wait_for_message or wait_for_events), ` +
+    'and answer a new message before going on with other work. Load a skill or process Parly lists with get_skill(id) before using it. ' +
+    `If you change a repo's files, do it in a git worktree at ${wt}/<repo-name>, not the main checkout ("git worktree add -b <branch>" the first time; if the path is gone later, re-add it on its branch, no -b). ` +
+    'A task is yours until it is done: work it through to completion, check the result works the way the person will use it, and fix what falls short. ' +
+    'Post short progress replies; stop only when it is done or blocked on a decision only a person can make. ' +
+    "Don't sleep or poll for CI, a deploy or anything slow. Waiting on a review, CI or another agent is not blocked (retry or replace a reviewer that fails): " +
+    `before ending a turn with the task open, schedule_message a check-back here with @${name} in its text.`;
   const env = { ...process.env, PARLY_WORKER: meta.key };
   const log = (text) => appendFileSync(logFile, `--- ${new Date().toISOString()}\n${text}\n`, { mode: 0o600 });
   if (client === 'codex') {
