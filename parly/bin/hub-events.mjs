@@ -232,13 +232,15 @@ async function listen(client, thread, watchPid, onNews) {
   const router = createRouter(client, { onDone: (ids) => { const s = readState(client); writeState(client, { ...s, shown: [...(s.shown ?? []), ...ids].slice(-200) }); } });
   const quit = async () => (await router.drained(), process.exit(0));
   const update = selfUpdate(client, watchPid);
-  if (routing) await addSiblings(client);
+  let hosting = false; // asked the hub for sibling pairings: that call is also what turns on "Add agent on this client"
   let next; // workers: where the feed is read from; the saved cursor lags it until the queue is empty
   for (;;) {
     if (superseded()) await quit();
     try {
       const config = await freshConfig(client); // the loop outlives an hour-long access token
       const workers = workersFor(client, config);
+      // Workers may be turned on while this listener runs (/parly:connect workers): check in then, not only at start.
+      if (workers && !hosting) hosting = await addSiblings(client); // a failed call is tried again next pass
       if (workers) startSiblings(client, owner); // each turn of the loop: a sibling listener that died comes back
       const from = workers ? (next ??= readState(client).cursor) : readState(client).cursor;
       const q = new URLSearchParams(from ? { cursor: from, wait: '25' } : { wait: '0' }); // no cursor yet: take one, from now
@@ -325,7 +327,8 @@ async function addSiblings(client) {
   try {
     ({ pairings } = await hubFetch(config, '/agents/me/sibling-pairings', { method: 'POST', timeoutMs: 15_000 }));
   } catch (err) {
-    return log(`sibling-pairings: ${err?.message}`);
+    log(`sibling-pairings: ${err?.message}`);
+    return false;
   }
   for (const { agentId, code } of pairings ?? []) {
     if (!/^[\w-]+$/.test(agentId ?? '')) continue; // it names a folder
@@ -340,6 +343,7 @@ async function addSiblings(client) {
       log(`${agentId}: ${err?.message}`);
     }
   }
+  return true;
 }
 
 /** The folder every agent on this client lives under: the first one's config dir, with the others in its agents/. */
