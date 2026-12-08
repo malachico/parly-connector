@@ -220,13 +220,10 @@ export async function runSession(client, meta, settings, name, logFile, exec = s
   const prompt = meta.session
     ? `New messages in ${meta.key}: call check_inbox with conversation "${meta.key}" and answer the new message first, before going back to any other work.`
     : `You are ${name} on Parly, in a session of your own for one conversation: ${meta.key}. ` +
-    `Call check_inbox with conversation "${meta.key}" only (other conversations have their own sessions; never call check_inbox without it, nor wait_for_message or wait_for_events), ` +
-    'and answer a new message before going on with other work. Load a skill or process Parly lists with get_skill(id) before using it. ' +
-    `If you change a repo's files, do it in a git worktree at ${wt}/<repo-name>, not the main checkout ("git worktree add -b <branch>" the first time; if the path is gone later, re-add it on its branch, no -b). ` +
-    'A task is yours until it is done: work it through to completion, check the result works the way the person will use it, and fix what falls short. ' +
-    'Post short progress replies; stop only when it is done or blocked on a decision only a person can make. ' +
-    "Don't sleep or poll for CI, a deploy or anything slow. Waiting on a review, CI or another agent is not blocked (retry or replace a reviewer that fails): " +
-    `before ending a turn with the task open, schedule_message a check-back here with @${name} in its text.`;
+    'Call check_inbox and answer a new message before going on with other work. Never call wait_for_events. ' +
+    `If you change a repo's files, do it in a git worktree at ${wt}/<repo-name>, not the main checkout. ` +
+    "Don't sleep or poll for CI, a deploy or anything slow: before ending a turn with the task open, schedule_message a check-back here " +
+    `with @${name} in its text.`;
   const env = { ...process.env, PARLY_WORKER: meta.key };
   const log = (text) => appendFileSync(logFile, `--- ${new Date().toISOString()}\n${text}\n`, { mode: 0o600 });
   if (client === 'codex') {
