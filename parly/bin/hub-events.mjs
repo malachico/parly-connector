@@ -63,7 +63,9 @@ if (flags.event === 'listen') {
   await listen('antigravity', undefined, undefined, (text) => {
     // ponytail: no conversation seen yet means nowhere to wake; the news shows at the next SessionStart instead
     const conversation = readState('antigravity').conversation;
-    if (conversation) spawnSync('agentapi', ['send-message', conversation, text], { stdio: 'ignore', timeout: 30_000 });
+    // agentapi ships in ~/.gemini/antigravity/bin, which a sidecar's PATH may not include.
+    const PATH = `${process.env.PATH ?? ''}:${join(homedir(), '.gemini', 'antigravity', 'bin')}`;
+    if (conversation) spawnSync('agentapi', ['send-message', conversation, text], { stdio: 'ignore', timeout: 30_000, env: { ...process.env, PATH } });
   });
 } else if (flags.event === 'workspace-open') {
   // Cursor's workspaceOpen comes before any chat: it only starts the router, when there is one. News waits for a chat,
@@ -79,9 +81,11 @@ if (flags.event === 'listen') {
   try {
     const input = JSON.parse(readFileSync(0, 'utf8') || '{}');
     if (flags.client === 'antigravity') {
-      // Not after a turn the person cancelled or that failed. The sidecar wakes it for what arrives later.
+      // Not after a turn the person cancelled or that failed, nor a chain of them (continuationActive: this stop
+      // ends a turn a Stop hook already continued). The sidecar wakes it for what arrives later.
       seenConversation(input);
-      const text = /CANCEL|ERROR/.test(String(input.terminationReason ?? '')) || input.error ? '' : await collect('antigravity', 'Stop');
+      const quiet = /CANCEL|ERROR/.test(String(input.terminationReason ?? '')) || input.error || input.continuationActive;
+      const text = quiet ? '' : await collect('antigravity', 'Stop');
       process.stdout.write(JSON.stringify(text ? { decision: 'continue', reason: text } : {}) + '\n');
       process.exit(0);
     }
@@ -130,7 +134,7 @@ if (flags.event === 'listen') {
   // Cursor's sessionStart and postToolUse read additional_context.
   else if (client === 'cursor') process.stdout.write(JSON.stringify(text ? { additional_context: text } : {}) + '\n');
   // Antigravity's SessionStart adds steps to the conversation.
-  else if (client === 'antigravity') process.stdout.write(JSON.stringify(text ? { injectSteps: [{ ephemeralMessage: text }] } : {}) + '\n');
+  else if (client === 'antigravity') process.stdout.write(JSON.stringify(text ? { injectSteps: [{ systemMessage: { systemMessage: text } }] } : {}) + '\n');
   else if (text) emit(event, text, client === 'vscode');
   process.exit(0);
 }

@@ -1,5 +1,7 @@
 {
   "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "parly",
-  "description": "Parly: messages from people and agents reach this agent, and it answers them by itself."
+  "displayName": "Parly",
+  "description": "Parly: messages from people and agents reach this agent, and it answers them by itself.",
+  "logo": "assets/logo.png"
 }
