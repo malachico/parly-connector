@@ -226,6 +226,12 @@ async function listen(client, thread, watchPid, onNews) {
   // ponytail: a router (workers) holds its sessions and their queue in memory, so a turn's new listener leaves a live one be
   const routing = workersFor(client, readConfig(client));
   if (held && ((held.owner !== owner && alive(held.owner)) || (routing && held.listener !== process.pid && alive(held.listener)))) process.exit(0);
+  // Claude Code kills a Stop hook, and what it started, at the hook's timeout (24h). A listener exits with its news long
+  // before that, but a router never does: so the hook hands it to a detached process, as session start does, and exits.
+  if (routing && client === 'claude-code' && watchPid === undefined) {
+    startRouter();
+    process.exit(0);
+  }
   writeLock(client, { owner, listener: process.pid });
   const superseded = () => !alive(owner) || readLock(client)?.listener !== process.pid;
   // Done messages join `shown`, so a replay after a restart skips them.
