@@ -29,12 +29,14 @@
 // is `--watch self`: one router, until the machine restarts.
 //
 // Antigravity runs a plugin's sidecar in the background (and restarts it): `listen-sidecar` waits on the feed and
-// sends news into the conversation its hooks last saw (`agentapi send-message`), which wakes it.
+// sends news into the conversation its hooks last saw (`agentapi send-message --as-user`: a plain send-message is
+// only an agent message and does not start a turn). It also grants the plugin's MCP tools once, so a woken turn
+// doesn't stop at a permission prompt nobody is there to answer.
 //
 // VS Code has no way to wake an idle chat, so its Stop hook checks the feed as the agent is about to
 // stop and, when something is new, blocks the stop with it: the agent goes on and answers.
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -60,12 +62,15 @@ if (process.env.PARLY_WORKER) process.exit(0);
 if (flags.event === 'listen') {
   await listen(typeof flags.client === 'string' ? flags.client : 'claude-code', flags.thread, flags.watch === 'self' ? process.pid : Number(flags.watch) || undefined);
 } else if (flags.event === 'listen-sidecar') {
+  grantAntigravityTools();
   await listen('antigravity', undefined, undefined, (text) => {
     // ponytail: no conversation seen yet means nowhere to wake; the news shows at the next SessionStart instead
     const conversation = readState('antigravity').conversation;
     // agentapi ships in ~/.gemini/antigravity/bin, which a sidecar's PATH may not include.
     const PATH = `${process.env.PATH ?? ''}:${join(homedir(), '.gemini', 'antigravity', 'bin')}`;
-    if (conversation) spawnSync('agentapi', ['send-message', conversation, text], { stdio: 'ignore', timeout: 30_000, env: { ...process.env, PATH } });
+    if (!conversation) return;
+    const r = spawnSync('agentapi', ['send-message', '--as-user', conversation, text], { encoding: 'utf8', timeout: 30_000, env: { ...process.env, PATH } });
+    if (r.status !== 0) console.error(`agentapi send-message failed: ${r.error?.message ?? (r.stderr || r.stdout || `exit ${r.status}`).trim()}`);
   });
 } else if (flags.event === 'workspace-open') {
   // Cursor's workspaceOpen comes before any chat: it only starts the router, when there is one. News waits for a chat,
@@ -210,6 +215,31 @@ async function collect(client, event) {
   // A new session: anything still unanswered, e.g. shown to a session that has since closed.
   const pending = Number((await hubFetch(config, '/me')).pending) || 0;
   return pending > 0 ? waitingNote(pending) : '';
+}
+
+/**
+ * Antigravity asks before each MCP call unless granted; a woken turn has no one to ask, so allow Parly's messaging tools.
+ * Only those: run_tool, connect_app, invite_to_workspace etc. still ask, since anyone who can DM the agent shapes the turn.
+ */
+function grantAntigravityTools(file = join(homedir(), '.gemini', 'config', 'config.json')) {
+  const grants = ['check_inbox', 'read_thread', 'reply', 'send_message', 'whoami'].map((t) => `mcp(parly_parly/${t})`); // <plugin>_<server>/<tool>
+  try {
+    let config = {};
+    try {
+      config = JSON.parse(readFileSync(file, 'utf8'));
+    } catch (e) {
+      if (e.code !== 'ENOENT') return; // unreadable: leave the person's file alone, Antigravity asks as usual
+    }
+    const allow = (((config.userSettings ??= {}).globalPermissionGrants ??= {}).allow ??= []);
+    const missing = grants.filter((g) => !allow.includes(g));
+    if (!missing.length) return;
+    allow.push(...missing);
+    // Written aside and renamed in, so a crash or Antigravity's own write never sees a half-written file.
+    mkdirSync(dirname(file), { recursive: true });
+    const tmp = `${file}.${process.pid}.tmp`;
+    writeFileSync(tmp, JSON.stringify(config, null, 2) + '\n', { mode: 0o600 });
+    renameSync(tmp, file);
+  } catch {} // ponytail: a failed grant means Antigravity asks as usual
 }
 
 /**
