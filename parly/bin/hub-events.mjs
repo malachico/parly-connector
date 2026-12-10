@@ -36,7 +36,7 @@
 // VS Code has no way to wake an idle chat, so its Stop hook checks the feed as the agent is about to
 // stop and, when something is new, blocks the stop with it: the agent goes on and answers.
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -237,8 +237,15 @@ function grantAntigravityTools(file = join(homedir(), '.gemini', 'config', 'conf
     // Written aside and renamed in, so a crash or Antigravity's own write never sees a half-written file.
     mkdirSync(dirname(file), { recursive: true });
     const tmp = `${file}.${process.pid}.tmp`;
-    writeFileSync(tmp, JSON.stringify(config, null, 2) + '\n', { mode: 0o600 });
-    renameSync(tmp, file);
+    let mode = 0o600;
+    try { mode = statSync(file).mode & 0o777; } catch {} // keep the person's own permissions
+    try {
+      writeFileSync(tmp, JSON.stringify(config, null, 2) + '\n', { mode });
+      renameSync(tmp, file);
+    } catch (e) {
+      try { unlinkSync(tmp); } catch {}
+      throw e;
+    }
   } catch {} // ponytail: a failed grant means Antigravity asks as usual
 }
 
