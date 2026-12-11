@@ -35,6 +35,9 @@ const AUTO_COMPACT_WINDOW = '113000';
 // ~70 servers filled the 80k window before the first message (autocompact thrashing on turn 1): a conversation that
 // thrashes switches to Parly's server only (meta.parlyOnly), and stays there.
 // ponytail: per conversation, so each one pays one failed turn first; make it per machine if that shows up.
+// The claude.ai Parly connector signs in as a different agent than this plugin. A worker that picked its
+// tools read that agent's inbox (empty) and got "not a member" on reply, so workers never get them.
+const DENY_CONNECTOR = 'mcp__claude_ai_Parly';
 const WORKER_MCP = JSON.stringify({ mcpServers: { parly: { command: process.execPath, args: [fileURLToPath(new URL('./hub-mcp.mjs', import.meta.url)), '--client', 'claude-code'] } } });
 
 /** The client's worker settings, or undefined when it answers everything in its one session (the default). */
@@ -254,7 +257,7 @@ export async function runSession(client, meta, settings, name, logFile, exec = s
     args = ['-p', '--output-format', 'json', '--trust', '--approve-mcps', '--workspace', cwd, ...(settings.permissionMode === 'bypassPermissions' ? ['--force'] : []), ...(resume ? ['--resume', meta.session] : []), prompt];
   } else {
     if (!meta.session) meta.session = randomUUID();
-    args = ['-p', '--output-format', 'json', '--permission-mode', settings.permissionMode, resume ? '--resume' : '--session-id', meta.session, ...(meta.parlyOnly ? ['--strict-mcp-config', '--mcp-config', WORKER_MCP] : []), '--', prompt];
+    args = ['-p', '--output-format', 'json', '--permission-mode', settings.permissionMode, resume ? '--resume' : '--session-id', meta.session, ...(meta.parlyOnly ? ['--strict-mcp-config', '--mcp-config', WORKER_MCP] : []), '--disallowedTools', DENY_CONNECTOR, '--', prompt];
   }
   // background tasks keep `claude -p` alive after its turn ends, so the conversation stays busy and new @mentions queue for up to RUN_TIMEOUT_MS
   // fullWindow: omit the 80k cap (delete, don't set undefined — spawn stringifies undefined to "undefined")
