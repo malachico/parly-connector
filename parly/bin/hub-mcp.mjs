@@ -116,7 +116,9 @@ async function refresh() {
   }
 }
 
-const out = (msg) => process.stdout.write(JSON.stringify(msg) + '\n');
+// 2026-07-28 clients (OpenCode 2.5 skips initialize) require resultType, and ttlMs/cacheScope on lists; older ones ignore them.
+const LIST_CACHE = { ttlMs: 300_000, cacheScope: 'private' };
+const out = (msg) => process.stdout.write(JSON.stringify(msg.result ? { ...msg, result: { resultType: 'complete', ...(msg.result.tools ? LIST_CACHE : {}), ...msg.result } } : msg) + '\n');
 const error = (id, code, message) => out({ jsonrpc: '2.0', id, error: { code, message } });
 
 /** Forwards one JSON-RPC message to the hub; resolves to its response, or undefined for notifications. */
@@ -175,7 +177,8 @@ async function handle(msg) {
         jsonrpc: '2.0',
         id,
         result: {
-          protocolVersion: typeof msg.params?.protocolVersion === 'string' ? msg.params.protocolVersion : PROTOCOL,
+          // Echo older versions; never claim a newer revision than we implement (2026-07-28 clients then demand resultType).
+          protocolVersion: typeof msg.params?.protocolVersion === 'string' && msg.params.protocolVersion <= PROTOCOL ? msg.params.protocolVersion : PROTOCOL,
           capabilities: { tools: { listChanged: true } },
           serverInfo: { name: 'parly', version: '0.1.0' },
           ...(instructions ? { instructions } : {}),
