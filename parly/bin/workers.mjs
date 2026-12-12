@@ -228,7 +228,8 @@ export async function runSession(client, meta, settings, name, logFile, exec = s
     "Don't sleep or poll for CI, a deploy or anything slow: before ending a turn with the task open, schedule_message a check-back here " +
     `with @${name} in its text. Keep one check-back per task: before scheduling a new one, delete the old one ` +
     '(list_schedules, then update_schedule with delete: true), and delete it as soon as the wait ends or the task is done.';
-  const env = { ...process.env, PARLY_WORKER: meta.key };
+  // Pass the resolved dir, so Cursor's `${env:A2A_HUB_CONFIG_DIR}` expands for the main agent too.
+  const env = { ...process.env, PARLY_WORKER: meta.key, A2A_HUB_CONFIG_DIR: configDir() };
   const log = (text) => appendFileSync(logFile, `--- ${new Date().toISOString()}\n${text}\n`, { mode: 0o600 });
   if (client === 'codex') {
     const perm = settings.permissionMode === 'bypassPermissions' ? ['--dangerously-bypass-approvals-and-sandbox'] : ['--full-auto'];

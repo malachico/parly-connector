@@ -19,7 +19,11 @@ export const connectHow = (client) =>
 
 /** `A2A_HUB_CONFIG_DIR` (tests), else `$XDG_CONFIG_HOME/a2a-hub`, else `~/.config/a2a-hub`. */
 export function configDir() {
-  return process.env.A2A_HUB_CONFIG_DIR || join(process.env.XDG_CONFIG_HOME || join(homedir(), '.config'), 'a2a-hub');
+  const dir = process.env.A2A_HUB_CONFIG_DIR;
+  // Cursor leaves `${env:A2A_HUB_CONFIG_DIR}` as that literal when the variable is unset.
+  // Treating it as a path makes the MCP server look for a sign-in that isn't there.
+  if (dir && !dir.startsWith('${')) return dir;
+  return join(process.env.XDG_CONFIG_HOME || join(homedir(), '.config'), 'a2a-hub');
 }
 
 export const configPath = (client) => join(configDir(), `${client}.json`);
