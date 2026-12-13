@@ -60,6 +60,10 @@ async function turnOnWorkers() {
     console.error(configProblem(client) ?? 'Sign in to Parly first, then run this again.');
     return 1;
   }
+  if (config.workers) {
+    console.log('Background sessions are already on; kept your settings.');
+    return 0;
+  }
   const problem = client === 'cursor' ? cursorProblem() : undefined;
   if (problem) {
     console.error(`${problem}. Then run this again.`);
