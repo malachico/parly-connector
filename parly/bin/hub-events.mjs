@@ -21,7 +21,7 @@
 //   node hub-events.mjs --client cline --event session-start|prompt|done  (Cline's TaskStart/TaskResume, UserPromptSubmit,
 //                                                                         TaskComplete/TaskCancel)
 //   node hub-events.mjs --client opencode --event session-start|prompt|listen  (OpenCode's plugin: chat.message, session.idle)
-//   node hub-events.mjs --client cursor --event session-start|prompt|stop  (Cursor's sessionStart, postToolUse, stop)
+//   node hub-events.mjs --client cursor --event session-start|tool|stop  (Cursor's sessionStart, postToolUse, stop)
 //   node hub-events.mjs --client antigravity --event session-start|stop|listen-sidecar  (Antigravity's SessionStart,
 //                                                                                       Stop, and the plugin's sidecar)
 //
@@ -37,7 +37,7 @@
 // VS Code has no way to wake an idle chat, so its Stop hook checks the feed as the agent is about to
 // stop and, when something is new, blocks the stop with it: the agent goes on and answers.
 //
-// Mid-turn (Claude Code, Codex): `--event tool` runs after each tool call and shows news then, so the agent answers while
+// Mid-turn (Claude Code, Codex, Cursor): `--event tool` runs after each tool call and shows news then, so the agent answers while
 // it works instead of after. It looks at most every 20s (TOOL_CHECK_MS), sooner when the listener flagged news
 // (newsPending). While a turn runs (state.turn, set by the prompt hook; cleared by the next listener, or Codex's Stop
 // hook: `--event turn-end`) the listener leaves news for the tool hook rather than waking or queueing it.
@@ -47,7 +47,7 @@ import { homedir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { configDir, configProblem, connectHow, freshConfig, hubFetch, parseArgs, readConfig, readState, redeemPairing, toolCheckDue, turnActive, writePrivate, writeState } from './common.mjs';
-import { createRouter, cursorProblem, newerThan, spawnAsync, workersFor } from './workers.mjs';
+import { createRouter, cursorProblem, newerThan, spawnAsync, takeSpool, workerNudge, workersFor } from './workers.mjs';
 
 const MAX_ITEMS = 10;
 const MAX_TEXT = 200;
@@ -62,8 +62,20 @@ const launched = new Map();
 
 const { flags } = parseArgs(process.argv.slice(2));
 
-// A conversation's own session (workers.mjs): its hooks stay out of the way, since the router hands it its mail.
-if (process.env.PARLY_WORKER) process.exit(0);
+// A conversation's own session (workers.mjs): its hooks stay out of the way, since the router hands it its mail. Only
+// its tool hook speaks: mail that came for its conversation mid-run, from the router's spool (local files, no network).
+if (process.env.PARLY_WORKER) {
+  if (flags.event === 'tool') {
+    const client = typeof flags.client === 'string' ? flags.client : 'claude-code';
+    let text = '';
+    try {
+      const entries = takeSpool(client, process.env.PARLY_WORKER);
+      if (entries.length) text = workerNudge(process.env.PARLY_WORKER, entries);
+    } catch {}
+    toolOutput(client, text); // Cursor still gets its {}
+  }
+  process.exit(0);
+}
 
 if (flags.event === 'listen') {
   await listen(typeof flags.client === 'string' ? flags.client : 'claude-code', flags.thread, flags.watch === 'self' ? process.pid : Number(flags.watch) || undefined);
@@ -115,8 +127,9 @@ if (flags.event === 'listen') {
   } catch {}
   process.exit(0);
 } else if (flags.event === 'tool') {
-  // After each tool call (Claude Code, Codex): news shown mid-turn, so the agent answers it now and carries on.
+  // After each tool call (Claude Code, Codex, Cursor): news shown mid-turn, so the agent answers it now and carries on.
   const client = typeof flags.client === 'string' ? flags.client : 'claude-code';
+  let text = '';
   try {
     const config = readConfig(client);
     if (config && !workersFor(client, config) && !ownedElsewhere(client)) {
@@ -125,13 +138,13 @@ if (flags.event === 'listen') {
       if (toolCheckDue(state, now)) {
         writeState(client, { ...state, lastToolCheck: now, newsPending: false, ...(state.turn ? { turn: { ...state.turn, at: now } } : {}) });
         prompted = true; // the status says what the turn is on; a message answered on the way doesn't replace it
-        const text = await collect(client, 'PostToolUse', 'You are mid-task: answer them now (a short answer or a status is fine), then carry on with your task.');
-        if (text) emit('PostToolUse', text);
+        text = await collect(client, 'PostToolUse', 'You are mid-task: answer them now (a short answer or a status is fine), then carry on with your task.');
       } else if (state.turn && now - state.turn.at > 60_000) {
         writeState(client, { ...state, turn: { ...state.turn, at: now } }); // still working: the turn isn't idle
       }
     }
   } catch {}
+  toolOutput(client, text);
   process.exit(0);
 } else if (flags.event === 'turn-end') {
   // Codex's Stop: the turn is over, so the listener queues news again instead of leaving it to the tool hook.
@@ -662,6 +675,12 @@ function quote(text) {
 }
 
 /** Claude Code, Codex and VS Code's own chat read hookSpecificOutput.additionalContext from stdout; Copilot CLI (`topLevel`) reads it at the top. */
+/** A tool hook's output: Cursor's postToolUse reads additional_context (and wants an answer every time); the others hookSpecificOutput. */
+function toolOutput(client, text) {
+  if (client === 'cursor') process.stdout.write(JSON.stringify(text ? { additional_context: text } : {}) + '\n');
+  else if (text) emit('PostToolUse', text);
+}
+
 function emit(event, additionalContext, topLevel = false) {
   process.stdout.write(JSON.stringify({ ...(topLevel ? { additionalContext } : {}), hookSpecificOutput: { hookEventName: event, additionalContext } }) + '\n');
 }

@@ -204,11 +204,12 @@ async function handle(msg) {
       void refresh();
       return;
     }
+    const sentAt = Date.now();
     const response = await forward(msg);
     if (msg.method === 'tools/list' && Array.isArray(response?.result?.tools)) remember({ tools: response.result.tools });
     // The router's proof that this conversation's session got as far as its inbox; see workers.mjs.
     if (msg.method === 'tools/call' && msg.params?.name === 'check_inbox' && msg.params.arguments?.conversation && !response?.result?.isError) {
-      markRead(client, msg.params.arguments.conversation);
+      markRead(client, msg.params.arguments.conversation, sentAt);
     }
     if (isRequest) {
       if (response) out({ ...response, id });

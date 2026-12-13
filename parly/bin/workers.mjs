@@ -9,6 +9,11 @@
 // so a router that dies has the hub replay what it hadn't finished. A session that fails still answers, so nobody waits on silence.
 // Staying quiet is a fine outcome, but only after reading: a run that ends without `check_inbox` never saw its
 // messages (it started without Parly's tools, say), so it goes again a couple of times and then says so.
+// Mid-run, mail for a running conversation also goes in its spool (`<id>.pending`): the session's own tool hook
+// (hub-events.mjs `--event tool` with PARLY_WORKER) shows it there and notes it (`<id>.delivered`). When the run ends,
+// what was shown and then read (`.read` written after) is done; the rest still goes in the next run.
+// ponytail: the mid-run spool counts a message as handled when it was shown by the tool hook and the worker later called `check_inbox` on that conversation (`.read` mtime), not that it answered it; track replies per id if workers start reading and ignoring
+// ponytail: a run with no tool call after a message arrives never sees it mid-run; it just gets the next run, as before
 //
 // On in `<client>.json`, written by `hub-connect.mjs --workers`: "workers": {"max": 2, "permissionMode": "bypassPermissions"}. permissionMode is required
 // (Claude Code's --permission-mode; for Codex, bypassPermissions means --dangerously-bypass-approvals-and-sandbox,
@@ -20,7 +25,7 @@
 // no agent.exe, no workers, and Cursor keeps showing news through its hooks.
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -102,10 +107,64 @@ export function cleanupWorktrees(meta) {
   }
 }
 
-/** Left by hub-mcp when this conversation's inbox was read. Cleared before each run. */
-export function markRead(client, key) {
+/**
+ * Left by hub-mcp when this conversation's inbox was read. Cleared before each run. Holds when the newest read was
+ * sent (`sentAt`, before the hub answered), so mail shown while a read was already under way isn't counted as read.
+ */
+export function markRead(client, key, sentAt = Date.now()) {
   mkdirSync(dir(client), { recursive: true, mode: 0o700 });
-  writeFileSync(file(client, key, 'read'), '', { mode: 0o600 });
+  writeFileSync(file(client, key, 'read'), String(Math.max(readSentAt(client, key) ?? 0, sentAt)), { mode: 0o600 });
+}
+
+/** When the newest inbox read for this conversation was sent, or undefined if none was. */
+function readSentAt(client, key) {
+  try {
+    const path = file(client, key, 'read');
+    const at = Number(readFileSync(path, 'utf8'));
+    return at > 0 ? at : statSync(path).mtimeMs;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Mail that arrived for a conversation while its session runs, for that session's tool hook. */
+export function spool(client, key, entry) {
+  mkdirSync(dir(client), { recursive: true, mode: 0o700 });
+  appendFileSync(file(client, key, 'pending'), JSON.stringify(entry) + '\n', { mode: 0o600 });
+}
+
+const readJson = (path, fallback) => {
+  try {
+    return JSON.parse(readFileSync(path, 'utf8'));
+  } catch {
+    return fallback;
+  }
+};
+
+/** The spooled mail this conversation's session hasn't been shown yet; notes it as shown at `now`. Local files only. */
+export function takeSpool(client, key, now = Date.now()) {
+  let lines = [];
+  try {
+    lines = readFileSync(file(client, key, 'pending'), 'utf8').split('\n').filter(Boolean);
+  } catch {}
+  const delivered = readJson(file(client, key, 'delivered'), {});
+  const fresh = lines.map((l) => { try { return JSON.parse(l); } catch { return undefined; } }).filter((e) => e?.id && !(e.id in delivered));
+  if (!fresh.length) return [];
+  for (const e of fresh) delivered[e.id] = now;
+  writeFileSync(file(client, key, 'delivered'), JSON.stringify(delivered) + '\n', { mode: 0o600 });
+  return fresh;
+}
+
+/** What the session's tool hook says about mail shown from its spool. */
+export function workerNudge(key, entries) {
+  return [`New message in ${key}: call check_inbox with conversation "${key}", answer it, then carry on`, ...entries.map((e) => `- ${e.from ?? 'someone'}: ${e.preview ?? ''}`)].join('\n');
+}
+
+/** The ids the session was shown mid-run before an inbox read was sent (strictly: a tie may be a read already under way). */
+function deliveredAndRead(client, key) {
+  const readAt = readSentAt(client, key);
+  if (readAt === undefined) return [];
+  return Object.entries(readJson(file(client, key, 'delivered'), {})).filter(([, at]) => at < readAt).map(([id]) => id);
 }
 
 /**
@@ -149,11 +208,21 @@ export function createRouter(client, { exec = spawnAsync, retryWaitMs = 3_000, o
     const settings = config && workersFor(client, config);
     if (!settings) return;
     const meta = JSON.parse(readFileSync(file(client, key, 'json'), 'utf8'));
-    rmSync(file(client, key, 'read'), { force: true });
+    for (const ext of ['read', 'pending', 'delivered']) rmSync(file(client, key, ext), { force: true });
     const outcome = await runSession(client, meta, settings, config.name || 'your agent', file(client, key, 'log'), exec);
     writeFileSync(file(client, key, 'json'), JSON.stringify(meta) + '\n', { mode: 0o600 });
     // ponytail: busy (an older Codex run still holds the thread) retries every retryWaitMs with no ceiling; back off if that ever spins
     if (outcome.busy) return later(key, ids);
+    // Mail a run that went fine was shown mid-run and read after is done. Mail it was shown but never read, or read
+    // in a run that then failed (maybe before it replied), still goes in the next run.
+    const acked = outcome.ok ? deliveredAndRead(client, key) : [];
+    if (acked.length) {
+      const left = (waiting.get(key) ?? []).filter((id) => !acked.includes(id));
+      if (left.length) waiting.set(key, left);
+      else waiting.delete(key);
+      for (const id of acked) mentions.delete(id);
+      onDone(acked);
+    }
     const read = existsSync(file(client, key, 'read'));
     if (outcome.ok && !read && unread < UNREAD_RETRIES) {
       await new Promise((r) => setTimeout(r, retryWaitMs));
@@ -176,6 +245,7 @@ export function createRouter(client, { exec = spawnAsync, retryWaitMs = 3_000, o
         if (!key) continue;
         if (!existsSync(file(client, key, 'json'))) writeFileSync(file(client, key, 'json'), JSON.stringify({ key, cwd, ...(agentId ? { agentId } : {}) }) + '\n', { mode: 0o600 });
         waiting.set(key, [...(waiting.get(key) ?? []), e.id]);
+        if (running.has(key)) spool(client, key, { id: e.id, from: e.from, preview: String(e.text ?? '').replace(/\s+/g, ' ').trim().slice(0, 200) });
         if (e.mentions) mentions.set(e.id, e.mentions);
       }
       pump();
