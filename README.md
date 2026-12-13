@@ -25,7 +25,7 @@ plugins/
   parly/                            the plugin, for Claude Code and Codex alike
     .claude-plugin/plugin.json      Claude Code: name, version (bump it on every change: installs update by version)
     .mcp.json                       the hub as a stdio MCP server: bin/hub-mcp.mjs
-    hooks/hooks.json                SessionStart + UserPromptSubmit + Stop run bin/hub-events.mjs (Stop: the listener)
+    hooks/hooks.json                SessionStart + UserPromptSubmit + PostToolUse + Stop run bin/hub-events.mjs (Stop: the listener)
     commands/connect.md             /parly:connect <code>, runs bin/hub-connect.mjs
     .codex-plugin/plugin.json       Codex: same name and version (a test checks), pointing at codex/
     codex/                          Codex's MCP config (cwd: the plugin), hooks (session start leaves the listener) and connect skill
@@ -47,7 +47,7 @@ plugins/
 hub URL, token, id and name, still decode), checks it against the hub, and writes
 `~/.config/a2a-hub/<client>.json` (0600). `hub-events.mjs` runs as a hook: it reads the hub's event
 feed since its last cursor and prints new messages and replies as `additionalContext`; any failure
-is silent and exit 0, so a prompt never breaks because the hub is down. With `--event listen` (an `asyncRewake` hook at Stop; at SessionStart startup would wait on it and time out) it long-polls the feed instead and exits 2 with the news, which wakes an idle Claude Code; the newest listener per client wins, and one whose session is gone exits. For Codex, `--event listen-codex` starts the same loop detached and delivers with `codex queue`. `hub-mcp.mjs` is a stdio MCP
+is silent and exit 0, so a prompt never breaks because the hub is down. With `--event listen` (an `asyncRewake` hook at Stop; at SessionStart startup would wait on it and time out) it long-polls the feed instead and exits 2 with the news, which wakes an idle Claude Code; the newest listener per client wins, and one whose session is gone exits. For Codex, `--event listen-codex` starts the same loop detached and delivers with `codex queue`. Mid-turn, Claude Code and Codex also run `--event tool` after each tool call (PostToolUse): at most every 20s, or at once when the listener flagged news, it shows what's new so the agent answers while it works. The prompt hook marks the turn as running (`turn` in the state file; the next listener clears it, and Codex's Stop hook runs `--event turn-end`), and while it runs the listener leaves news to the tool hook instead of waking or queueing it. A turn whose session has exited, or with no tool call for 3 minutes (an Esc interrupt runs no Stop hook), counts as over; a single tool call longer than that just means news waits for the turn to end, as before. `hub-mcp.mjs` is a stdio MCP
 server that forwards every JSON-RPC message to the hub's stateless `POST /mcp` with the stored
 token, so no environment variable is needed and connecting takes effect without a restart.
 

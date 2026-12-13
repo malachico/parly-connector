@@ -1,5 +1,5 @@
 {
-  "description": "Shows new hub messages when a session starts and before each prompt, and wakes an idle session when one arrives, so nobody has to say \"check your inbox\".",
+  "description": "Shows new hub messages when a session starts and before each prompt and while it works (after tool calls), and wakes an idle session when one arrives, so nobody has to say \"check your inbox\".",
   "hooks": {
     "SessionStart": [
       {
@@ -18,6 +18,17 @@
           {
             "type": "command",
             "command": "node \"${CLAUDE_PLUGIN_ROOT}/bin/hub-events.mjs\" --client claude-code --event prompt",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/bin/hub-events.mjs\" --client claude-code --event tool",
             "timeout": 10
           }
         ]

@@ -14,7 +14,8 @@
 // replaces it (or the app-server exits). ponytail: until then, news is queued to the closed session
 // (still unanswered on the hub, so the next session start counts it).
 //
-//   node hub-events.mjs --client claude-code --event session-start|prompt|listen
+//   node hub-events.mjs --client claude-code --event session-start|prompt|tool|listen
+//   node hub-events.mjs --client codex --event session-start|prompt|tool|turn-end
 //   node hub-events.mjs --client codex --event listen-codex     (stdin: Codex's hook input)
 //   node hub-events.mjs --client vscode --event stop            (stdin: VS Code's hook input)
 //   node hub-events.mjs --client cline --event session-start|prompt|done  (Cline's TaskStart/TaskResume, UserPromptSubmit,
@@ -35,12 +36,17 @@
 //
 // VS Code has no way to wake an idle chat, so its Stop hook checks the feed as the agent is about to
 // stop and, when something is new, blocks the stop with it: the agent goes on and answers.
+//
+// Mid-turn (Claude Code, Codex): `--event tool` runs after each tool call and shows news then, so the agent answers while
+// it works instead of after. It looks at most every 20s (TOOL_CHECK_MS), sooner when the listener flagged news
+// (newsPending). While a turn runs (state.turn, set by the prompt hook; cleared by the next listener, or Codex's Stop
+// hook: `--event turn-end`) the listener leaves news for the tool hook rather than waking or queueing it.
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { configDir, configProblem, connectHow, freshConfig, hubFetch, parseArgs, readConfig, readState, redeemPairing, writePrivate, writeState } from './common.mjs';
+import { configDir, configProblem, connectHow, freshConfig, hubFetch, parseArgs, readConfig, readState, redeemPairing, toolCheckDue, turnActive, writePrivate, writeState } from './common.mjs';
 import { createRouter, cursorProblem, newerThan, spawnAsync, workersFor } from './workers.mjs';
 
 const MAX_ITEMS = 10;
@@ -108,6 +114,32 @@ if (flags.event === 'listen') {
     if (text) process.stdout.write(JSON.stringify({ decision: 'block', reason: text, hookSpecificOutput: { hookEventName: 'Stop', decision: 'block', reason: text } }) + '\n');
   } catch {}
   process.exit(0);
+} else if (flags.event === 'tool') {
+  // After each tool call (Claude Code, Codex): news shown mid-turn, so the agent answers it now and carries on.
+  const client = typeof flags.client === 'string' ? flags.client : 'claude-code';
+  try {
+    const config = readConfig(client);
+    if (config && !workersFor(client, config) && !ownedElsewhere(client)) {
+      const state = readState(client);
+      const now = Date.now();
+      if (toolCheckDue(state, now)) {
+        writeState(client, { ...state, lastToolCheck: now, newsPending: false, ...(state.turn ? { turn: { ...state.turn, at: now } } : {}) });
+        prompted = true; // the status says what the turn is on; a message answered on the way doesn't replace it
+        const text = await collect(client, 'PostToolUse', 'You are mid-task: answer them now (a short answer or a status is fine), then carry on with your task.');
+        if (text) emit('PostToolUse', text);
+      } else if (state.turn && now - state.turn.at > 60_000) {
+        writeState(client, { ...state, turn: { ...state.turn, at: now } }); // still working: the turn isn't idle
+      }
+    }
+  } catch {}
+  process.exit(0);
+} else if (flags.event === 'turn-end') {
+  // Codex's Stop: the turn is over, so the listener queues news again instead of leaving it to the tool hook.
+  try {
+    const state = readState('codex');
+    if (state.turn) writeState('codex', { ...state, turn: undefined });
+  } catch {}
+  process.exit(0);
 } else if (flags.event === 'done') {
   // Cline's TaskComplete/TaskCancel: its task is free again, so the Parly extension may start one for new mail.
   try {
@@ -128,7 +160,10 @@ if (flags.event === 'listen') {
       } catch {}
     }
     // What the person typed is what the agent is on now (said in its DM with them, so only they see it).
-    if (event === 'UserPromptSubmit' && AUTO_STATUS.has(client)) await statusFromPrompt(client, await readInput()).catch(() => {});
+    if (event === 'UserPromptSubmit' && AUTO_STATUS.has(client)) {
+      startTurn(client);
+      await statusFromPrompt(client, await readInput()).catch(() => {});
+    }
     if (client === 'cursor' && event === 'SessionStart') hookInput = await readInput();
     text = await collect(client, event);
   } catch {
@@ -173,7 +208,7 @@ function seenConversation(input) {
 }
 
 /** The context to add for this event, or '' when there is nothing to say. */
-async function collect(client, event) {
+async function collect(client, event, closing = 'Do not loop on wait_for_events; new items appear here at your next prompt.') {
   const config = await freshConfig(client);
   if (!config) {
     if (event === 'Stop') return '';
@@ -210,7 +245,7 @@ async function collect(client, event) {
 
   const { events, cursor } = await hubFetch(config, `/events?${new URLSearchParams({ cursor: state.cursor, wait: '0' })}`);
   if (cursor && cursor !== state.cursor) writeState(client, { ...readState(client), cursor });
-  const news = await show(client, config, events, 'Do not loop on wait_for_events; new items appear here at your next prompt.');
+  const news = await show(client, config, events, closing);
   if (event !== 'SessionStart' || news) return news;
   // A new session: anything still unanswered, e.g. shown to a session that has since closed.
   const pending = Number((await hubFetch(config, '/me')).pending) || 0;
@@ -256,7 +291,10 @@ function grantAntigravityTools(file = join(homedir(), '.gemini', 'config', 'conf
 async function listen(client, thread, watchPid, onNews) {
   if (!readConfig(client)) process.exit(0);
   // Claude Code starts this after every turn: the turn is over, so is what it was on (Codex's starts once, at session start).
-  if (client === 'claude-code') await clearStatus(client).catch(() => {});
+  if (client === 'claude-code') {
+    await clearStatus(client).catch(() => {});
+    endTurn(client, process.ppid);
+  }
   // One session owns the hub news: the first to listen keeps it while it is open, and its newer
   // listener (next turn's) replaces its older one. Another session takes over only once the owner
   // has exited. Claude Code runs hooks directly, so our parent is the session's own process.
@@ -307,6 +345,13 @@ async function listen(client, thread, watchPid, onNews) {
         // a router never idle replays more, so keep done ids per conversation if that ever outgrows 200
         if (router.idle()) writeState(client, { ...readState(client), cursor: next });
         if (update.due && router.idle()) process.exit(0); // launchd starts the new version; a running turn is never cut
+        continue;
+      }
+      if (from && turnActive(state.turn, Date.now(), alive) && hasNews(events, state)) {
+        // Mid-turn: the tool hook shows it at the next tool call (and moves the cursor, so this loop waits on from there).
+        // Re-read: a tool hook may have moved the cursor/shown since our read; a stale spread would roll that back.
+        if (!state.newsPending) writeState(client, { ...readState(client), newsPending: true });
+        await new Promise((r) => setTimeout(r, 5_000));
         continue;
       }
       if (cursor) writeState(client, { ...state, cursor });
@@ -437,6 +482,35 @@ function readLock(client) {
 
 function writeLock(client, lock) {
   writeFileSync(lockPath(client), JSON.stringify(lock));
+}
+
+/**
+ * A prompt starts a turn: until it ends, the tool hook shows news and the listener leaves it be. Only the session that owns
+ * the news marks it, and not with workers (the router hands mail to other sessions). Owner: the session (Claude Code) or
+ * Codex, whose pid tells a crashed session's flag from a live one.
+ */
+function startTurn(client) {
+  try {
+    const config = readConfig(client);
+    if (!config || workersFor(client, config) || ownedElsewhere(client)) return;
+    const owner = client === 'codex' ? (ancestor(/codex/) ?? process.ppid) : process.ppid;
+    const now = Date.now();
+    writeState(client, { ...readState(client), turn: { active: true, at: now, owner }, lastToolCheck: now });
+  } catch {}
+}
+
+/** The turn `owner` started is over. */
+function endTurn(client, owner) {
+  try {
+    const state = readState(client);
+    if (state.turn && state.turn.owner === owner) writeState(client, { ...state, turn: undefined, newsPending: false });
+  } catch {}
+}
+
+/** Something in `events` for this agent that hasn't been shown yet. */
+function hasNews(events, state) {
+  const shown = new Set(state.shown ?? []);
+  return (events ?? []).some((m) => m?.forYou && !shown.has(m.id));
 }
 
 /** Whether another open session owns the news, so this one should leave it alone. Claude Code only. */

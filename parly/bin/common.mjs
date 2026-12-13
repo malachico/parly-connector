@@ -100,6 +100,28 @@ export function writeState(client, state) {
   writePrivate(statePath(client), state);
 }
 
+/** How often, at most, the tool hook asks the hub for news while the agent works (unless the listener flagged some). */
+export const TOOL_CHECK_MS = 20_000;
+/** A turn with no tool call or prompt for this long is taken as over (Esc runs no Stop hook; a crashed session). */
+export const TURN_IDLE_MS = 3 * 60_000; // a heartbeat: each tool call refreshes it
+
+/** The tool hook should look at the feed now: the listener saw news for this session, or the last look is old enough. */
+export function toolCheckDue(state, now = Date.now()) {
+  if (state?.newsPending) return true;
+  return !(now - (state?.lastToolCheck || 0) < TOOL_CHECK_MS);
+}
+
+/**
+ * The agent is mid-turn (state.turn, written by the prompt hook): its tool hook will show news, so the listener leaves it
+ * there. A turn whose session is gone, or that has been quiet for TURN_IDLE_MS, doesn't count: a wrong "over" only
+ * means the listener wakes the agent as it does today, but a wrong "active" would hold mail back.
+ */
+export function turnActive(turn, now = Date.now(), aliveFn = () => true) {
+  if (!turn?.active || typeof turn.at !== 'number') return false;
+  if (now - turn.at > TURN_IDLE_MS) return false;
+  return !turn.owner || aliveFn(turn.owner);
+}
+
 /** Decodes a connection code from the hub's Connect page. Throws a plain Error on bad input. */
 export function decodeCode(raw) {
   const code = String(raw ?? '').trim();
