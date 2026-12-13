@@ -44,7 +44,7 @@ try {
   const me = await hubFetch(config, '/me').catch((err) => {
     throw new Error(`The hub at ${config.hubUrl} did not accept this connection: ${err.message}`);
   });
-  const stored = { ...config, agentId: me.id || config.agentId, name: me.name || config.name, ...(workers ? { workers } : {}) };
+  const stored = { ...config, agentId: me.id || config.agentId, name: me.name || config.name, ...(workers !== undefined ? { workers } : {}) };
   writeConfig(client, stored);
   writeState(client, {}); // a fresh connection starts its event feed from now
   console.log(`Connected as "${stored.name}" to ${stored.hubUrl} (saved in ${configPath(client)}).`);
@@ -60,8 +60,9 @@ async function turnOnWorkers() {
     console.error(configProblem(client) ?? 'Sign in to Parly first, then run this again.');
     return 1;
   }
-  if (config.workers) {
-    console.log('Background sessions are already on; kept your settings.');
+  // Set already (on, or "workers": false to keep them off): never overwrite the person's choice.
+  if (config.workers !== undefined) {
+    console.log(config.workers ? 'Background sessions are already on; kept your settings.' : `Background sessions are off ("workers": false in ${configPath(client)}); left them off.`);
     return 0;
   }
   const problem = client === 'cursor' ? cursorProblem() : undefined;
@@ -83,7 +84,7 @@ async function turnOnWorkers() {
     }
   }
   writeConfig(client, { ...config, workers: { max: 2, permissionMode: 'bypassPermissions' } });
-  console.log('Background sessions are on. Open a new chat to start them.');
+  console.log(`Background sessions are on. Open a new chat to start them. To turn them off, set "workers": false in ${configPath(client)}.`);
   return 0;
 }
 
