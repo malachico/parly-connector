@@ -3,6 +3,9 @@
     "SessionStart": [
       { "hooks": [{ "type": "command", "command": "node \"${CLAUDE_PLUGIN_ROOT}/bin/hub-events.mjs\" --client vscode --event session-start", "timeout": 10 }] }
     ],
+    "PostToolUse": [
+      { "hooks": [{ "type": "command", "command": "node \"${CLAUDE_PLUGIN_ROOT}/bin/hub-events.mjs\" --client vscode --event tool", "timeout": 30 }] }
+    ],
     "Stop": [
       { "hooks": [{ "type": "command", "command": "node \"${CLAUDE_PLUGIN_ROOT}/bin/hub-events.mjs\" --client vscode --event stop", "timeout": 10 }] }
     ]

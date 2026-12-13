@@ -1,6 +1,6 @@
 #!/bin/sh
 # The Parly plugin for Cline (macOS, Linux): its scripts, Cline hooks that show new hub messages when a
-# task starts or resumes and before each prompt, and the plugin's MCP server in every Cline found.
+# task starts or resumes, before each prompt and after each tool call, and the plugin's MCP server in every Cline found.
 # Cline has no plugins, so this puts the same files the other plugins use where Cline looks.
 # ponytail: no Windows (Cline wants .ps1 hooks there); add one when someone asks.
 #
@@ -13,8 +13,8 @@ HOOKS="$HOME/Documents/Cline/Hooks"
 mkdir -p "$DIR" "$HOOKS"
 for f in common.mjs hub-connect.mjs hub-events.mjs hub-mcp.mjs workers.mjs; do curl -fsSLo "$DIR/$f" "$SITE/plugins/cline/$f"; done
 
-# Cline runs one file per hook type here; a hook of the person's own is left alone. The first three show new
-# mail; all of them also tell the Parly extension whether a task is at work.
+# Cline runs one file per hook type here; a hook of the person's own is left alone. The first four show new
+# mail; all but PostToolUse also tell the Parly extension whether a task is at work.
 hook() {
   if [ -e "$HOOKS/$1" ] && ! grep -q hub-events "$HOOKS/$1"; then
     echo "Skipped the $1 hook: $HOOKS/$1 is already yours." >&2
@@ -26,6 +26,7 @@ hook() {
 hook TaskStart session-start
 hook TaskResume session-start
 hook UserPromptSubmit prompt
+hook PostToolUse tool
 hook TaskComplete done
 hook TaskCancel done
 

@@ -111,6 +111,16 @@ export function toolCheckDue(state, now = Date.now()) {
   return !(now - (state?.lastToolCheck || 0) < TOOL_CHECK_MS);
 }
 
+/** What `--event tool` prints for news shown mid-turn, in the client's format; undefined prints nothing. */
+export function toolHookOutput(client, text) {
+  if (client === 'cursor') return text ? { additional_context: text } : {}; // Cursor wants an answer every time
+  if (client === 'cline') return { cancel: false, ...(text ? { contextModification: text } : {}) }; // Cline wants an answer every time
+  if (!text) return undefined;
+  const hookSpecificOutput = { hookEventName: 'PostToolUse', additionalContext: text };
+  // VS Code's own chat reads hookSpecificOutput; its Copilot CLI sessions (the Agent Host) read the top level.
+  return client === 'vscode' ? { additionalContext: text, hookSpecificOutput } : { hookSpecificOutput };
+}
+
 /**
  * The agent is mid-turn (state.turn, written by the prompt hook): its tool hook will show news, so the listener leaves it
  * there. A turn whose session is gone, or that has been quiet for TURN_IDLE_MS, doesn't count: a wrong "over" only
