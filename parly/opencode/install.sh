@@ -9,7 +9,7 @@ command -v node >/dev/null || { echo "Parly needs Node 22 or later, and node isn
 DIR="${XDG_CONFIG_HOME:-$HOME/.config}/opencode/plugins"
 mkdir -p "$DIR/parly/bin"
 curl -fsSLo "$DIR/parly.js" "$SITE/plugins/opencode/parly.js"
-for f in common.mjs hub-connect.mjs hub-events.mjs hub-mcp.mjs workers.mjs; do curl -fsSLo "$DIR/parly/bin/$f" "$SITE/plugins/opencode/bin/$f"; done
+for f in common.mjs hub-connect.mjs hub-events.mjs hub-mcp.mjs localWork.mjs workers.mjs; do curl -fsSLo "$DIR/parly/bin/$f" "$SITE/plugins/opencode/bin/$f"; done
 # OpenCode unloads a location's plugins after an hour without session activity, which kills the listener that
 # answers Parly messages; turn that off unless the user already set it (opencode.jsonc is left to them).
 CONF="${XDG_CONFIG_HOME:-$HOME/.config}/opencode/opencode.json"

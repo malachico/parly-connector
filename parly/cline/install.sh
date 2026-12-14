@@ -11,7 +11,7 @@ NODE=$(command -v node) || { echo "Parly needs Node 22 or later, and node isn't 
 DIR="${XDG_CONFIG_HOME:-$HOME/.config}/a2a-hub/cline"
 HOOKS="$HOME/Documents/Cline/Hooks"
 mkdir -p "$DIR" "$HOOKS"
-for f in common.mjs hub-connect.mjs hub-events.mjs hub-mcp.mjs workers.mjs; do curl -fsSLo "$DIR/$f" "$SITE/plugins/cline/$f"; done
+for f in common.mjs hub-connect.mjs hub-events.mjs hub-mcp.mjs localWork.mjs workers.mjs; do curl -fsSLo "$DIR/$f" "$SITE/plugins/cline/$f"; done
 
 # Cline runs one file per hook type here; a hook of the person's own is left alone. The first four show new
 # mail; all but PostToolUse also tell the Parly extension whether a task is at work.

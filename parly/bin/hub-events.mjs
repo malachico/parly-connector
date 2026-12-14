@@ -51,6 +51,7 @@ import { homedir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { configDir, configProblem, connectHow, freshConfig, hubFetch, parseArgs, readConfig, readState, redeemPairing, toolCheckDue, toolHookOutput, turnActive, writePrivate, writeState } from './common.mjs';
+import { reportDue, reportWork, workClass } from './localWork.mjs';
 import { createRouter, cursorProblem, newerThan, spawnAsync, takeSpool, workerNudge, workersFor } from './workers.mjs';
 
 const MAX_ITEMS = 10;
@@ -67,7 +68,8 @@ const launched = new Map();
 const { flags } = parseArgs(process.argv.slice(2));
 
 // A conversation's own session (workers.mjs): its hooks stay out of the way, since the router hands it its mail. Only
-// its tool hook speaks: mail that came for its conversation mid-run, from the router's spool (local files, no network).
+// its tool hook speaks: mail that came for its conversation mid-run, from the router's spool (local files), and, when
+// the owner turned it on, the kind of local work it is doing (localWork: the one request, a class only).
 if (process.env.PARLY_WORKER) {
   if (flags.event === 'tool') {
     const client = typeof flags.client === 'string' ? flags.client : 'claude-code';
@@ -76,6 +78,7 @@ if (process.env.PARLY_WORKER) {
       const entries = takeSpool(client, process.env.PARLY_WORKER);
       if (entries.length) text = workerNudge(process.env.PARLY_WORKER, entries);
     } catch {}
+    await localWork(client);
     toolOutput(client, text); // Cursor still gets its {}
   }
   process.exit(0);
@@ -149,6 +152,7 @@ if (flags.event === 'listen') {
       }
     }
   } catch {}
+  await localWork(client);
   toolOutput(client, text);
   process.exit(0);
 } else if (flags.event === 'turn-end') {
@@ -627,6 +631,24 @@ async function statusFromPrompt(client, input) {
 }
 
 /** The hook's JSON input on stdin, or {} (never waits long: a hook run without input must not hang). */
+/**
+ * The tool hook's report of what kind of local work this is (localWork.mjs, #861 PR 11): a class, never the tool's
+ * arguments, and only when the agent's owner turned it on (else the hub says no, and we ask again ten minutes later).
+ */
+async function localWork(client) {
+  try {
+    const config = readConfig(client);
+    if (!config) return;
+    const now = Date.now();
+    const work = readState(client).work;
+    if (work?.offUntil && now < work.offUntil) return; // off: don't even read the input
+    const cls = workClass(await readInput(300));
+    if (!reportDue(work, cls, now)) return;
+    const next = await reportWork(config, cls, now);
+    writeState(client, { ...readState(client), work: next });
+  } catch {}
+}
+
 function readInput(ms = 500) {
   return new Promise((resolve) => {
     if (process.stdin.isTTY) return resolve({});
