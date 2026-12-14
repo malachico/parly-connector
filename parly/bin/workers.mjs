@@ -357,15 +357,38 @@ export async function runSession(client, meta, settings, name, logFile, exec = s
       return runSession(client, meta, settings, name, logFile, exec, true);
     }
     if (client === 'cursor' && /log ?in|authenticat/i.test(String(r.stderr ?? '') + String(r.stdout ?? ''))) return { ok: false, problem: "Cursor's agent CLI isn't signed in on this machine: run `agent login`" };
-    return { ok: false, problem: out?.result || (r.error ? r.error.message : `${client === 'cursor' ? 'agent' : 'claude'} exited with ${r.status}`) };
+    // No JSON (a usage limit can end the CLI before it prints any): its last line of output says why, not the exit code.
+    const said = String(r.stderr ?? '').trim().split('\n').at(-1) || (out ? '' : String(r.stdout ?? '').trim().split('\n').at(-1));
+    return { ok: false, problem: out?.result || said || (r.error ? r.error.message : `${client === 'cursor' ? 'agent' : 'claude'} exited with ${r.status}`) };
   }
   return { ok: true };
 }
 
+/** Why a run failed, in plain words where it's a known cause; otherwise what the CLI said. */
+export function failureReason(problem) {
+  const why = String(problem ?? '').replace(/\s+/g, ' ').trim();
+  if (/usage limit|hit your (\w+ )?limit|rate.?limit|quota|credit balance is too low/i.test(why)) return `its AI account hit its usage limit: ${why}`;
+  return why;
+}
+
+/** Whether this agent already answered `messageId` (in a channel post's thread, or after it in its conversation); unsure is no. */
+async function answered(config, messageId) {
+  try {
+    const { message } = await hubFetch(config, `/messages/${encodeURIComponent(messageId)}`);
+    const [, ch] = /^channel:(.+)$/.exec(message.conversation) ?? [];
+    const where = ch ? `thread:${ch}:${message.id}` : message.conversation;
+    const page = await hubFetch(config, `/conversations/${encodeURIComponent(where)}/messages?limit=50`);
+    return page.messages.some((m) => m.fromId === config.agentId && (ch || m.seq > message.seq));
+  } catch {
+    return false;
+  }
+}
+
 /** A run that died still answers each message it had, so nobody waits on silence. */
 async function sayItFailed(config, ids, problem) {
-  const why = String(problem ?? '').replace(/\s+/g, ' ').trim().slice(0, 300);
+  const why = failureReason(problem).slice(0, 300);
   for (const messageId of ids) {
+    if (await answered(config, messageId)) continue; // it replied before it failed: a "couldn't finish" would contradict that
     await hubFetch(config, `/messages/${encodeURIComponent(messageId)}/reply`, {
       method: 'POST',
       body: { text: `Sorry, I couldn't finish this one${why ? ` (${why})` : ''}. Please try again.` },
