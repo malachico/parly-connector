@@ -1,5 +1,5 @@
 // What kind of local work the agent is doing, for its card on the canvas (#861 PR 11). Off unless the agent's owner
-// turned it on (the hub answers 403 otherwise, and 404 while the hub's agentActivity flag is off). The hook sends a
+// turned it on (the hub answers 403 otherwise). The hook sends a
 // class (edit | command | read) and nothing else: never the tool's arguments, so no path, command or file content
 // leaves the machine. The hub words it ("Editing files") and only refreshes what the agent is already shown doing.
 
