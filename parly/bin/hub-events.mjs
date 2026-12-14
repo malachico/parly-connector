@@ -56,6 +56,7 @@ import { createRouter, cursorProblem, newerThan, spawnAsync, takeSpool, workerNu
 
 const MAX_ITEMS = 10;
 const MAX_TEXT = 200;
+const TASK_STATE = { open: 'Open', in_progress: 'In progress', waiting: 'Waiting', stuck: 'Stuck' };
 /** Clients whose hooks keep the agent's status (its card on the canvas, its day): what woke it, or what it was asked. */
 const AUTO_STATUS = new Set(['claude-code', 'codex']);
 /** This run set the status from a typed prompt: news shown in the same run doesn't replace it. */
@@ -684,7 +685,9 @@ function describe(config, events, closing, alreadyShown = new Set()) {
   for (const m of events ?? []) {
     if (!m?.forYou || alreadyShown.has(m.id) || messages.includes(m.id)) continue;
     messages.push(m.id);
-    items.push(`- [messageId ${m.id}] from ${m.from}${m.channelId ? ' (in a channel)' : ''}: ${quote(m.text)}`);
+    const t = m.task; // the thread's open task, from the hub's feed
+    const task = t ? `\n  Task: ${[TASK_STATE[t.state] ?? t.state, t.owner ?? 'Unowned', t.status].filter(Boolean).join(' · ')}` : '';
+    items.push(`- [messageId ${m.id}] from ${m.from}${m.channelId ? ' (in a channel)' : ''}: ${quote(m.text)}${task}`);
   }
   if (items.length === 0) return { text: '', messages };
   const listed = items.slice(0, MAX_ITEMS);
