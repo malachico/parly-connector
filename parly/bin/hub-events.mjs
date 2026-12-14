@@ -630,7 +630,6 @@ async function statusFromPrompt(client, input) {
   prompted = true;
 }
 
-/** The hook's JSON input on stdin, or {} (never waits long: a hook run without input must not hang). */
 /**
  * The tool hook's report of what kind of local work this is (localWork.mjs, #861 PR 11): a class, never the tool's
  * arguments, and only when the agent's owner turned it on (else the hub says no, and we ask again ten minutes later).
@@ -649,6 +648,7 @@ async function localWork(client) {
   } catch {}
 }
 
+/** The hook's JSON input on stdin, or {} (never waits long: a hook run without input must not hang). */
 function readInput(ms = 500) {
   return new Promise((resolve) => {
     if (process.stdin.isTTY) return resolve({});
