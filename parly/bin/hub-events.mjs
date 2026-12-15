@@ -51,7 +51,7 @@ import { homedir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { configDir, configProblem, connectHow, freshConfig, hubFetch, parseArgs, readConfig, readState, redeemPairing, toolCheckDue, toolHookOutput, turnActive, writePrivate, writeState } from './common.mjs';
-import { reportDue, reportWork, workClass } from './localWork.mjs';
+import { actionOf, flushActions, flushDue, reportDue, reportWork, workClass } from './localWork.mjs';
 import { createRouter, cursorProblem, newerThan, spawnAsync, takeSpool, workerNudge, workersFor } from './workers.mjs';
 
 const MAX_ITEMS = 10;
@@ -317,6 +317,8 @@ async function listen(client, thread, watchPid, onNews) {
   if (client === 'claude-code') {
     await clearStatus(client).catch(() => {});
     endTurn(client, process.ppid);
+    const config = readConfig(client);
+    if (config) await flushSpool(client, config, Date.now(), true).catch(() => {});
   }
   // One session owns the hub news: the first to listen keeps it while it is open, and its newer
   // listener (next turn's) replaces its older one. Another session takes over only once the owner
@@ -642,11 +644,27 @@ async function localWork(client) {
     const now = Date.now();
     const work = readState(client).work;
     if (work?.offUntil && now < work.offUntil) return; // off: don't even read the input
-    const cls = workClass(await readInput(300));
+    const input = await readInput(300);
+    const action = actionOf(input);
+    if (action) writeState(client, { ...readState(client), actions: [...(readState(client).actions ?? []), { ...action, at: now }] });
+    await flushSpool(client, config, now);
+    if (readState(client).work?.offUntil > now) return; // the hub just said off
+    const cls = workClass(input);
     if (!reportDue(work, cls, now)) return;
     const next = await reportWork(config, cls, now);
     writeState(client, { ...readState(client), work: next });
   } catch {}
+}
+
+/** Send the spooled tool calls when due (or always, at turn end). ponytail: two hooks racing can double-send a batch; rows merge per 10s on the hub. */
+async function flushSpool(client, config, now = Date.now(), force = false) {
+  const { actions, actionsRetryAt = 0 } = readState(client);
+  if (!(force ? actions?.length && now >= actionsRetryAt : flushDue(actions, now, actionsRetryAt))) return;
+  const { offUntil, retryAt, actions: left } = await flushActions(config, actions, now);
+  const s = readState(client);
+  const last = actions[actions.length - 1].at;
+  if (offUntil) return writeState(client, { ...s, actions: [], work: { ...s.work, offUntil } });
+  writeState(client, { ...s, actionsRetryAt: retryAt ?? 0, actions: [...left, ...(s.actions ?? []).filter((a) => a.at > last)] }); // keep what a racing hook added
 }
 
 /** The hook's JSON input on stdin, or {} (never waits long: a hook run without input must not hang). */
