@@ -52,7 +52,7 @@ import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { checkIn, configDir, configProblem, connectHow, freshConfig, hubFetch, parseArgs, readConfig, readState, redeemPairing, rootDir, toolCheckDue, toolHookOutput, turnActive, writePrivate, writeState } from './common.mjs';
 import { actionOf, flushActions, flushDue, reportDue, reportWork, workClass } from './localWork.mjs';
-import { createRouter, cursorProblem, newerThan, spawnAsync, takeSpool, workerNudge, workersFor } from './workers.mjs';
+import { createRouter, createSync, cursorProblem, newerThan, spawnAsync, takeSpool, workerNudge, workersFor } from './workers.mjs';
 
 const MAX_ITEMS = 10;
 const MAX_TEXT = 200;
@@ -224,7 +224,7 @@ function startRouter() {
 /** This agent's workers, as the check-in reports them. */
 function workersState(client, config) {
   const w = workersFor(client, config);
-  return w ? { on: true, max: w.max, paused: false } : { on: false, max: 2, paused: false };
+  return w ? { on: true, max: w.max, paused: w.paused } : { on: false, max: 2, paused: false };
 }
 
 /** Checks in with the hub in a process of its own, so a slow hub never holds up the hook. */
@@ -383,15 +383,24 @@ async function listen(client, thread, watchPid, onNews) {
   const router = createRouter(client, { onDone: (ids) => { const s = readState(client); writeState(client, { ...s, shown: [...(s.shown ?? []), ...ids].slice(-200) }); } });
   const quit = async () => (await router.drained(), process.exit(0));
   const update = selfUpdate(client, watchPid);
-  let checkedIn = false; // told the hub this computer is here, once per router
+  // Checks in at start, on a client_config hint, and every minute while paused (to learn of a resume if a hint is missed).
+  const sync = createSync(client, {
+    state: (config) => workersState(client, config),
+    onApply: (config) => { const w = workersFor(client, config); if (w) router.configure({ max: w.max, paused: w.paused }); }, // new settings start now, not next pass
+  });
+  let synced = 0; // when the last check-in was asked for
   let hosting = false; // asked the hub for sibling pairings: that call is also what turns on "Add agent on this client"
   let next; // workers: where the feed is read from; the saved cursor lags it until the queue is empty
   for (;;) {
     if (superseded()) await quit();
     try {
       const config = await freshConfig(client); // the loop outlives an hour-long access token
-      if (config && !checkedIn) (checkedIn = true), checkIn(client, config, workersState(client, config)); // never awaited: the router doesn't wait on it
       const workers = workersFor(client, config);
+      if (config && (!synced || (workers?.paused && Date.now() - synced >= 60_000))) {
+        synced = Date.now();
+        sync.request(config); // never awaited: the router doesn't wait on it
+      }
+      if (workers) router.configure({ max: workers.max, paused: workers.paused });
       // Workers may be turned on while this listener runs (/parly:connect workers): check in then, not only at start.
       if (workers && !hosting) hosting = await addSiblings(client); // a failed call is tried again next pass
       if (workers) startSiblings(client, owner); // each turn of the loop: a sibling listener that died comes back
@@ -399,6 +408,10 @@ async function listen(client, thread, watchPid, onNews) {
       const q = new URLSearchParams(from ? { cursor: from, wait: '25' } : { wait: '0' }); // no cursor yet: take one, from now
       const { events, cursor } = await hubFetch(config, `/events?${q}`, { timeoutMs: 40_000 });
       if (superseded()) await quit();
+      if ((events ?? []).some((m) => m?.type === 'client_config' || m?.event?.type === 'client_config')) {
+        synced = Date.now();
+        sync.request(config); // the hub changed this computer's settings: onApply hands them to the router
+      }
       const state = readState(client);
       // The prompt hook moved the cursor meanwhile: it already showed these, so wait again from there.
       if (!workers && state.cursor !== from) continue;

@@ -29,7 +29,7 @@ import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSyn
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { configDir, freshConfig, hubFetch } from './common.mjs';
+import { checkIn, configDir, freshConfig, hubFetch, writePrivate } from './common.mjs';
 
 const RUN_TIMEOUT_MS = 60 * 60_000;
 const UNREAD_RETRIES = 2;
@@ -46,10 +46,77 @@ const DENY_CONNECTOR = 'mcp__claude_ai_Parly';
 const WORKER_MCP = JSON.stringify({ mcpServers: { parly: { command: process.execPath, args: [fileURLToPath(new URL('./hub-mcp.mjs', import.meta.url)), '--client', 'claude-code'] } } });
 
 /** The client's worker settings, or undefined when it answers everything in its one session (the default). */
-export function workerSettings(config) {
+export function workerSettings(config, remote) {
   const w = config?.workers;
   if (!w || typeof w.permissionMode !== 'string' || !w.permissionMode) return undefined;
-  return { max: Math.max(1, Math.min(8, Number(w.max) || 2)), permissionMode: w.permissionMode };
+  // The hub's settings (from My computers) win over the file's; the permission mode stays local.
+  return { max: clamp(remote?.max ?? w.max), permissionMode: w.permissionMode, paused: remote?.paused === true };
+}
+
+const clamp = (n) => Math.max(1, Math.min(8, Number(n) || 2));
+
+/** Where the hub's settings for this computer are kept; the client's own <client>.json is never written from the hub. */
+export const remotePath = (client) => join(configDir(), `${client}.remote.json`);
+
+/** The settings to store from a check-in's config, or undefined when there is nothing new (no file is version 0). */
+export function applyRemote(stored, config, now = Date.now()) {
+  const v = config?.version;
+  if (typeof v !== 'number' || !Number.isFinite(v) || v === (stored?.version ?? 0)) return undefined;
+  const max = config.max == null ? null : clamp(config.max);
+  return { version: v, max, paused: config.paused === true, appliedAt: new Date(now).toISOString() };
+}
+
+/**
+ * The router's check-ins, one chain at a time: check in, keep what's new in the remote file, then check in again to
+ * say it was applied. A `request` while a chain runs makes it run once more after, so an older response never lands
+ * last. `state(config)` is the workers state to report. Never rejects.
+ */
+export function createSync(client, { state, checkIn: hub = checkIn, onApply = () => {} } = {}) {
+  let chain;
+  let again = false;
+  let latest; // the newest config asked with: a rerun uses its token
+  let failed = 0; // check-ins in a row that failed while paused
+  const once = async (config) => {
+    // The stored version goes on every check-in, so an ack that got lost is sent again.
+    const res = await hub(client, config, state(config), readRemote(client)?.version);
+    const stored = readRemote(client);
+    const v = res?.config?.version;
+    if (typeof v !== 'number' || !Number.isFinite(v)) {
+      // A pause must not stick when the hub can't be asked: version 0, so the next good check-in applies the hub's again.
+      failed = stored?.paused === true ? failed + 1 : 0;
+      if (failed >= 5) (failed = 0), writePrivate(remotePath(client), { version: 0, max: stored.max ?? null, paused: false, appliedAt: new Date().toISOString() }), onApply(config);
+      return;
+    }
+    failed = 0;
+    const next = applyRemote(stored, res.config);
+    if (!next) return;
+    writePrivate(remotePath(client), next);
+    onApply(config);
+    await hub(client, config, state(config), next.version);
+  };
+  const loop = async () => {
+    do {
+      again = false;
+      await once(latest).catch(() => {});
+    } while (again);
+    chain = undefined;
+  };
+  return {
+    request(config) {
+      latest = config;
+      if (chain) return (again = true), chain;
+      return (chain = loop());
+    },
+  };
+}
+
+export function readRemote(client) {
+  try {
+    const r = JSON.parse(readFileSync(remotePath(client), 'utf8'));
+    return r && typeof r === 'object' ? r : undefined;
+  } catch {
+    return undefined; // missing or bad: as if the hub never said anything
+  }
 }
 
 /** Cursor's CLI, run directly and never through a shell, or undefined when it can't be. */
@@ -76,7 +143,7 @@ export function cursorProblem(bin = cursorAgent(), exec = spawnSync) {
 /** The settings when this client has a session per conversation, else undefined. */
 export function workersFor(client, config) {
   if (client === 'cursor' ? !cursorAgent() : client !== 'claude-code' && client !== 'codex') return undefined;
-  return workerSettings(config);
+  return workerSettings(config, readRemote(client));
 }
 
 const dir = (client) => join(configDir(), `${client}.workers`);
@@ -185,6 +252,7 @@ export function createRouter(client, { exec = spawnAsync, retryWaitMs = 3_000, o
   const mentions = new Map(); // message id -> who it @mentions
   const holding = new Map(); // key -> the ids its run has
   let max = 1;
+  let paused = false; // paused from My computers: nothing new starts; runs already going finish
   // A root post goes to channel:<ch> and its replies to thread:<ch>:<post>. While the channel's session still has the
   // post, its thread waits, so one session answers it rather than two.
   // ponytail: the thread then gets its own session once the channel run ends; one key for both needs a hub-side
@@ -194,6 +262,7 @@ export function createRouter(client, { exec = spawnAsync, retryWaitMs = 3_000, o
     return !!ch && [...(waiting.get(`channel:${ch}`) ?? []), ...(holding.get(`channel:${ch}`) ?? [])].includes(post);
   };
   const pump = () => {
+    if (paused) return;
     for (const [key, ids] of waiting) {
       if (running.size >= max) return;
       if (running.has(key) || heldBack(key)) continue;
@@ -207,6 +276,7 @@ export function createRouter(client, { exec = spawnAsync, retryWaitMs = 3_000, o
     const config = await freshConfig(client);
     const settings = config && workersFor(client, config);
     if (!settings) return;
+    if (paused) return void waiting.set(key, [...ids, ...(waiting.get(key) ?? [])]); // paused while freshConfig ran
     const meta = JSON.parse(readFileSync(file(client, key, 'json'), 'utf8'));
     for (const ext of ['read', 'pending', 'delivered']) rmSync(file(client, key, ext), { force: true });
     const outcome = await runSession(client, meta, settings, config.name || 'your agent', file(client, key, 'log'), exec);
@@ -226,6 +296,7 @@ export function createRouter(client, { exec = spawnAsync, retryWaitMs = 3_000, o
     const read = existsSync(file(client, key, 'read'));
     if (outcome.ok && !read && unread < UNREAD_RETRIES) {
       await new Promise((r) => setTimeout(r, retryWaitMs));
+      if (paused) return void waiting.set(key, [...ids, ...(waiting.get(key) ?? [])]); // a retry is a new start: wait for resume
       return run(key, ids, unread + 1); // nothing read them: same messages again
     }
     if (!outcome.ok) await sayItFailed(config, ids, outcome.problem);
@@ -239,7 +310,6 @@ export function createRouter(client, { exec = spawnAsync, retryWaitMs = 3_000, o
   return {
     add(events, settings, cwd, agentId) {
       mkdirSync(dir(client), { recursive: true, mode: 0o700 });
-      max = settings.max;
       for (const e of events) {
         const key = conversationOf(e);
         if (!key) continue;
@@ -248,6 +318,12 @@ export function createRouter(client, { exec = spawnAsync, retryWaitMs = 3_000, o
         if (running.has(key)) spool(client, key, { id: e.id, from: e.from, preview: String(e.text ?? '').replace(/\s+/g, ' ').trim().slice(0, 200) });
         if (e.mentions) mentions.set(e.id, e.mentions);
       }
+      pump();
+    },
+    /** The hub's settings for this computer: only the fields given change. */
+    configure({ max: m, paused: p } = {}) {
+      if (m !== undefined) max = m;
+      if (p !== undefined) paused = p === true;
       pump();
     },
     idle: () => waiting.size === 0 && running.size === 0,
