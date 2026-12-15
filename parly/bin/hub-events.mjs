@@ -50,7 +50,7 @@ import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renam
 import { homedir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { configDir, configProblem, connectHow, freshConfig, hubFetch, parseArgs, readConfig, readState, redeemPairing, toolCheckDue, toolHookOutput, turnActive, writePrivate, writeState } from './common.mjs';
+import { checkIn, configDir, configProblem, connectHow, freshConfig, hubFetch, parseArgs, readConfig, readState, redeemPairing, rootDir, toolCheckDue, toolHookOutput, turnActive, writePrivate, writeState } from './common.mjs';
 import { actionOf, flushActions, flushDue, reportDue, reportWork, workClass } from './localWork.mjs';
 import { createRouter, cursorProblem, newerThan, spawnAsync, takeSpool, workerNudge, workersFor } from './workers.mjs';
 
@@ -170,6 +170,14 @@ if (flags.event === 'listen') {
   } catch {}
   process.stdout.write(JSON.stringify({ cancel: false }) + '\n');
   process.exit(0);
+} else if (flags.event === 'check-in') {
+  // Started detached at session start: tells the hub this computer is here, and never holds the session up.
+  const client = typeof flags.client === 'string' ? flags.client : 'claude-code';
+  try {
+    const config = await freshConfig(client);
+    if (config) await checkIn(client, config, workersState(client, config));
+  } catch {}
+  process.exit(0);
 } else {
   const client = typeof flags.client === 'string' ? flags.client : 'claude-code';
   const event = flags.event === 'session-start' ? 'SessionStart' : 'UserPromptSubmit';
@@ -212,6 +220,19 @@ function startRouter() {
   } catch {}
 }
 
+/** This agent's workers, as the check-in reports them. */
+function workersState(client, config) {
+  const w = workersFor(client, config);
+  return w ? { on: true, max: w.max, paused: false } : { on: false, max: 2, paused: false };
+}
+
+/** Checks in with the hub in a process of its own, so a slow hub never holds up the hook. */
+function startCheckIn(client) {
+  try {
+    spawn(process.execPath, [fileURLToPath(import.meta.url), '--client', client, '--event', 'check-in'], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
+  } catch {}
+}
+
 /** Cursor with workers: the router, for as long as this Cursor runs, working in the chat's workspace. */
 function startCursorRouter(input) {
   try {
@@ -240,6 +261,7 @@ async function collect(client, event, closing = 'Do not loop on wait_for_events;
     if (problem) return `Parly: ${problem} Tell the person, then ask for their hub's address and use ${connectHow(client)}.`;
     return `The Parly plugin is installed but not connected yet. Ask the user for their hub's address (the hub web app's "Connect your agent" page shows it), then use ${connectHow(client)}.`;
   }
+  if (event === 'SessionStart') startCheckIn(client);
   if (ownedElsewhere(client)) return ''; // the owning session shows it; moving the cursor here would hide it there
   if (workersFor(client, config)) {
     // Each conversation has a session of its own: this one (the person's) only routes the mail, in the background.
@@ -342,12 +364,14 @@ async function listen(client, thread, watchPid, onNews) {
   const router = createRouter(client, { onDone: (ids) => { const s = readState(client); writeState(client, { ...s, shown: [...(s.shown ?? []), ...ids].slice(-200) }); } });
   const quit = async () => (await router.drained(), process.exit(0));
   const update = selfUpdate(client, watchPid);
+  let checkedIn = false; // told the hub this computer is here, once per router
   let hosting = false; // asked the hub for sibling pairings: that call is also what turns on "Add agent on this client"
   let next; // workers: where the feed is read from; the saved cursor lags it until the queue is empty
   for (;;) {
     if (superseded()) await quit();
     try {
       const config = await freshConfig(client); // the loop outlives an hour-long access token
+      if (config && !checkedIn) (checkedIn = true), checkIn(client, config, workersState(client, config)); // never awaited: the router doesn't wait on it
       const workers = workersFor(client, config);
       // Workers may be turned on while this listener runs (/parly:connect workers): check in then, not only at start.
       if (workers && !hosting) hosting = await addSiblings(client); // a failed call is tried again next pass
@@ -461,11 +485,6 @@ async function addSiblings(client) {
     }
   }
   return true;
-}
-
-/** The folder every agent on this client lives under: the first one's config dir, with the others in its agents/. */
-function rootDir() {
-  return basename(dirname(configDir())) === 'agents' ? dirname(dirname(configDir())) : configDir();
 }
 
 /**

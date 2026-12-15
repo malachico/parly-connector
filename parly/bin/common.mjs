@@ -1,8 +1,10 @@
 // Shared by the hub scripts: where the connection lives on disk, and how to call the hub.
 // Plain Node (20+), no dependencies: these run as hooks and as a stdio MCP server.
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { existsSync, linkSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 const CODE_PREFIX = 'a2ac_';
 const DEVICE_GRANT = 'urn:ietf:params:oauth:grant-type:device_code';
@@ -24,6 +26,88 @@ export function configDir() {
   // Treating it as a path makes the MCP server look for a sign-in that isn't there.
   if (dir && !dir.startsWith('${')) return dir;
   return join(process.env.XDG_CONFIG_HOME || join(homedir(), '.config'), 'a2a-hub');
+}
+
+/** The person's config folder, also when this agent is a sibling under `<root>/agents/<id>/`. */
+export const rootDir = () => (basename(dirname(configDir())) === 'agents' ? dirname(dirname(configDir())) : configDir());
+
+const clientPath = (client) => join(rootDir(), `${client}.client.json`);
+
+/**
+ * This computer's id for the tool, made once: `{id, computerName}` in `<root>/<tool>.client.json`.
+ * Written aside and hard-linked in: the link fails for every racer but the first, so all read the
+ * winner's complete file, and a crash never leaves a half-written one. An unreadable file (a disk
+ * that lost it) is replaced with a new id. Undefined when the file can't be made or read.
+ */
+export function clientFile(client) {
+  const path = clientPath(client);
+  const read = () => {
+    try {
+      const file = JSON.parse(readFileSync(path, 'utf8'));
+      return typeof file?.id === 'string' && file.id ? file : undefined;
+    } catch {
+      return undefined;
+    }
+  };
+  try {
+    mkdirSync(rootDir(), { recursive: true });
+    const tmp = `${path}.${process.pid}.tmp`;
+    writeFileSync(tmp, JSON.stringify({ id: randomUUID() }), { mode: 0o600 });
+    try {
+      linkSync(tmp, path); // ponytail: needs hard links (any home dir); none = no check-in
+    } catch (e) {
+      if (e.code !== 'EEXIST') throw e;
+    } finally {
+      rmSync(tmp, { force: true });
+    }
+    if (read()) return read();
+    // ponytail: two repairing at once may each send their own id once; the last rename wins
+    writePrivate(path, { id: randomUUID() });
+    return read();
+  } catch {
+    return undefined;
+  }
+}
+
+/** What the hub accepts as a computer's name: no control characters, trimmed, at most 40 long. */
+export const cleanName = (name) => String(name ?? '').replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 40).trim();
+
+/** Sets the computer's name ('' = asked, none given). Only hub-connect calls this. */
+export function setComputerName(client, computerName) {
+  const file = clientFile(client);
+  if (!file) return false;
+  writePrivate(clientPath(client), { ...file, computerName: cleanName(computerName) });
+  return true;
+}
+
+const pluginVersion = () => {
+  try {
+    return JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', '.claude-plugin', 'plugin.json'), 'utf8')).version;
+  } catch {
+    return undefined;
+  }
+};
+
+/**
+ * Tells the hub this computer runs the tool for this agent (`POST /agents/me/client`), with the
+ * agent's own worker settings. Returns `{client, config}`, or undefined on any failure: a 404
+ * (old hub, or the feature is off) included. Never throws.
+ */
+export async function checkIn(client, config, workers, appliedConfigVersion) {
+  try {
+    const file = clientFile(client);
+    const version = pluginVersion();
+    if (!file || !config?.hubUrl) return undefined;
+    const body = { clientId: file.id, kind: client };
+    if (version) body.pluginVersion = version; // Cline and OpenCode install the scripts without the manifest
+    const computerName = cleanName(file.computerName);
+    if (computerName) body.computerName = computerName;
+    if (workers) body.workers = workers;
+    if (appliedConfigVersion !== undefined) body.appliedConfigVersion = appliedConfigVersion;
+    return await hubFetch(config, '/agents/me/client', { method: 'POST', body, timeoutMs: 10_000 });
+  } catch {
+    return undefined;
+  }
 }
 
 export const configPath = (client) => join(configDir(), `${client}.json`);

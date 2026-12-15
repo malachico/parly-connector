@@ -8,9 +8,12 @@
 // --finish exits 3 when nobody has approved yet after a few minutes: run it again.
 //   node hub-connect.mjs --client cursor --workers                 a session per conversation, answering in the background
 //     (workers.mjs). Asks first, since those sessions act without approval; --yes is that answer.
+//   node hub-connect.mjs --client claude-code --computer-name "Work laptop"   what the web shows for this computer
+//     (<root dir>/<client>.client.json); --no-computer-name keeps it unset and stops the question.
 import { spawn } from 'node:child_process';
+import { hostname } from 'node:os';
 import { createInterface } from 'node:readline/promises';
-import { configPath, configProblem, decodeCode, finishSignIn, hubFetch, parseArgs, parseHubUrl, parsePairing, readConfig, redeemPairing, startSignIn, writeConfig, writeState } from './common.mjs';
+import { clientFile, cleanName, configPath, configProblem, decodeCode, finishSignIn, hubFetch, parseArgs, parseHubUrl, parsePairing, readConfig, redeemPairing, setComputerName, startSignIn, writeConfig, writeState } from './common.mjs';
 import { cursorProblem } from './workers.mjs';
 
 const { flags, positional } = parseArgs(process.argv.slice(2));
@@ -20,6 +23,16 @@ const raw = positional[0];
 const FINISH_WAIT_MS = Number(flags.wait) > 0 ? Number(flags.wait) * 1000 : 9 * 60 * 1000;
 
 if (flags.workers) process.exit(await turnOnWorkers());
+const nameFlag = flags['no-computer-name'] ? '' : typeof flags['computer-name'] === 'string' ? flags['computer-name'] : undefined;
+if (nameFlag !== undefined) {
+  if (!setComputerName(client, nameFlag)) {
+    console.error('Could not save the name for this computer.');
+    process.exit(1);
+  }
+  const name = cleanName(nameFlag);
+  console.log(name ? `This computer is "${name}" on Parly.` : 'This computer has no name on Parly; the question will not come up again.');
+  if (!raw && !flags.finish) process.exit(0);
+}
 
 try {
   // Signing in again keeps what the person chose.
@@ -48,6 +61,7 @@ try {
   writeConfig(client, stored);
   writeState(client, {}); // a fresh connection starts its event feed from now
   console.log(`Connected as "${stored.name}" to ${stored.hubUrl} (saved in ${configPath(client)}).`);
+  await askComputerName();
 } catch (err) {
   console.error(err instanceof Error ? err.message : String(err));
   process.exit(1);
@@ -86,6 +100,21 @@ async function turnOnWorkers() {
   writeConfig(client, { ...config, workers: { max: 2, permissionMode: 'bypassPermissions' } });
   console.log(`Background sessions are on. Open a new chat to start them. To turn them off, set "workers": false in ${configPath(client)}.`);
   return 0;
+}
+
+/** Once per computer: the name the web shows for it. A terminal asks; elsewhere the line says it is unset. */
+async function askComputerName() {
+  const file = clientFile(client);
+  if (!file || 'computerName' in file) return;
+  const host = cleanName(hostname());
+  if (!process.stdin.isTTY) {
+    console.log(`Name for this computer [${host}]: not set`);
+    return;
+  }
+  const rl = createInterface({ input: process.stdin, output: process.stdout });
+  const answer = await rl.question(`Name for this computer [${host}]: `);
+  rl.close();
+  setComputerName(client, cleanName(answer) || host);
 }
 
 /** Best effort: the printed link is the fallback. A2A_HUB_NO_BROWSER (tests) skips it. */
