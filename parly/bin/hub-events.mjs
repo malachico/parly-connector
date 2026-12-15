@@ -197,6 +197,7 @@ if (flags.event === 'listen') {
     }
     if (client === 'cursor' && event === 'SessionStart') hookInput = await readInput();
     text = await collect(client, event);
+    if (event === 'SessionStart') text = [text, await updateNote(client).catch(() => '')].filter(Boolean).join('\n');
   } catch {
     // Silence is the right failure mode for a hook: the prompt goes on without hub news.
   }
@@ -249,6 +250,24 @@ function startCursorRouter(input) {
 /** Antigravity: remembers the conversation a hook ran in, where the sidecar sends news. */
 function seenConversation(input) {
   if (input.conversationId) writeState('antigravity', { ...readState('antigravity'), conversation: input.conversationId });
+}
+
+/** How the person updates the plugin in this tool. */
+function updateHow(client) {
+  return client === 'claude-code'
+    ? 'run `claude plugin marketplace update parly && claude plugin update parly@parly`, then restart Claude Code'
+    : client === 'codex'
+      ? 'update the Parly plugin from the Codex plugin marketplace, then restart Codex'
+      : 'install the Parly plugin again from the hub\'s "Connect your agent" page';
+}
+
+/** SessionStart: when the hub has a newer Parly plugin than this one, the agent offers the person the update. */
+async function updateNote(client) {
+  const config = readConfig(client);
+  if (!config) return '';
+  const { plugin } = await hubFetch(config, '/me?pending=0');
+  if (!plugin?.outdated) return '';
+  return `Parly: this Parly plugin is ${plugin.version}, older than the newest, ${plugin.latest}. Tell the person and ask whether they want to update it; if they do, ${updateHow(client)}.`;
 }
 
 /** The context to add for this event, or '' when there is nothing to say. */

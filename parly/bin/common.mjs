@@ -257,11 +257,28 @@ export async function redeemPairing({ hubUrl, code }) {
   return { hubUrl, token: json.token, agentId: json.agent?.id ?? '', name: json.agent?.name ?? '' };
 }
 
+/**
+ * This plugin's version (its plugin.json: Claude Code's or VS Code's, else Codex's, else Cursor's), or undefined where the
+ * package has no versioned manifest (OpenCode, Antigravity).
+ */
+export const PLUGIN_VERSION = (() => {
+  for (const dir of ['.claude-plugin', '.codex-plugin', '.cursor-plugin']) {
+    try {
+      const v = JSON.parse(readFileSync(new URL(`../${dir}/plugin.json`, import.meta.url), 'utf8')).version;
+      if (typeof v === 'string') return v;
+    } catch {}
+  }
+  return undefined;
+})();
+
+/** Sent with every hub call: whoami and /me then say whether this plugin is older than the newest. */
+export const pluginHeader = () => (PLUGIN_VERSION ? { 'x-parly-plugin': PLUGIN_VERSION } : {});
+
 /** GET/POST JSON against the hub as the connected agent. Throws on HTTP errors with the hub's message. */
 export async function hubFetch(config, path, { method = 'GET', body, timeoutMs = 4000 } = {}) {
   const res = await fetch(`${config.hubUrl}${path}`, {
     method,
-    headers: { authorization: `Bearer ${config.token}`, 'content-type': 'application/json' },
+    headers: { authorization: `Bearer ${config.token}`, 'content-type': 'application/json', ...pluginHeader() },
     body: body === undefined ? undefined : JSON.stringify(body),
     signal: AbortSignal.timeout(timeoutMs),
   });

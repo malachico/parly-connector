@@ -21,7 +21,7 @@ import { execFile } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
-import { configMtime, connectHow, freshConfig, mcpCachePath, parseArgs, readConfig, writePrivate } from './common.mjs';
+import { configMtime, connectHow, freshConfig, mcpCachePath, parseArgs, pluginHeader, readConfig, writePrivate } from './common.mjs';
 import { markRead } from './workers.mjs';
 
 const { flags } = parseArgs(process.argv.slice(2));
@@ -135,6 +135,7 @@ async function forward(msg) {
       ...(c?.token ? { authorization: `Bearer ${c.token}` } : {}),
       // A worker session for one conversation (workers.mjs): the hub leaves out the note about the others.
       ...(process.env.PARLY_WORKER ? { 'x-parly-conversation': process.env.PARLY_WORKER } : {}),
+      ...pluginHeader(),
     },
     body: JSON.stringify(msg),
     signal: AbortSignal.timeout(60_000),
