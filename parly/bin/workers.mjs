@@ -29,6 +29,7 @@ import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSyn
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { stripVTControlCharacters } from 'node:util';
 import { checkIn, configDir, freshConfig, hubFetch, writePrivate } from './common.mjs';
 
 const RUN_TIMEOUT_MS = 60 * 60_000;
@@ -142,7 +143,7 @@ export function cursorProblem(bin = cursorAgent(), exec = spawnSync) {
 
 /** The settings when this client has a session per conversation, else undefined. */
 export function workersFor(client, config) {
-  if (client === 'cursor' ? !cursorAgent() : client !== 'claude-code' && client !== 'codex') return undefined;
+  if (client === 'cursor' ? !cursorAgent() : !['claude-code', 'codex', 'opencode'].includes(client)) return undefined;
   return workerSettings(config, readRemote(client));
 }
 
@@ -399,6 +400,7 @@ export async function runSession(client, meta, settings, name, logFile, exec = s
   }
   const resume = Boolean(meta.session);
   const cwd = meta.cwd || process.cwd();
+  if (client === 'opencode') return runOpencode(meta, settings, prompt, { cwd, env, log, resume, exec });
   let bin = 'claude';
   let args;
   if (client === 'cursor') {
@@ -438,6 +440,25 @@ export async function runSession(client, meta, settings, name, logFile, exec = s
     return { ok: false, problem: out?.result || said || (r.error ? r.error.message : `${client === 'cursor' ? 'agent' : 'claude'} exited with ${r.status}`) };
   }
   return { ok: true };
+}
+
+/** OpenCode's turn: `opencode run --format json` prints one event per line, each with the session's id (there is no flag
+ *  to choose a new session's id). A model error is an `error` event with exit 0, so success is a finished step and no error. */
+async function runOpencode(meta, settings, prompt, { cwd, env, log, resume, exec }) {
+  // --auto: nobody is there to answer a permission prompt, which a run otherwise rejects.
+  const args = ['run', '--format', 'json', ...(settings.permissionMode === 'bypassPermissions' ? ['--auto'] : []), ...(resume ? ['--session', meta.session] : []), prompt];
+  const r = await exec('opencode', args, { cwd, env, encoding: 'utf8', timeout: RUN_TIMEOUT_MS, maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+  const stdout = String(r.stdout ?? '');
+  const stderr = stripVTControlCharacters(String(r.stderr ?? '')); // its errors are colored even when piped
+  log(stdout + stderr);
+  const lines = stdout.split('\n').map((l) => { try { return JSON.parse(l) ?? {}; } catch { return {}; } });
+  const session = lines.find((l) => typeof l.sessionID === 'string')?.sessionID;
+  if (session) meta.session = session;
+  const failed = lines.find((l) => l.type === 'error');
+  if (r.status === 0 && !failed && lines.some((l) => l.type === 'step_finish')) return { ok: true };
+  if (resume && !session && cantResume(stdout + stderr)) delete meta.session;
+  const said = stderr.trim().split('\n').at(-1);
+  return { ok: false, problem: failed?.error?.data?.message || failed?.error?.name || said || (r.error ? r.error.message : `opencode exited with ${r.status}`) };
 }
 
 /** Why a run failed, in plain words where it's a known cause; otherwise what the CLI said. */

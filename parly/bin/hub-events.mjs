@@ -106,6 +106,14 @@ if (flags.event === 'listen') {
     if (config && workersFor('cursor', config) && !cursorProblem()) startCursorRouter(await readInput());
   } catch {}
   process.exit(0);
+} else if (flags.event === 'router') {
+  // OpenCode's plugin, as it loads: the router, when this client has workers, for as long as that OpenCode runs.
+  const client = typeof flags.client === 'string' ? flags.client : 'opencode';
+  try {
+    const config = await freshConfig(client);
+    if (config && workersFor(client, config)) startRouter(client, Number(flags.watch) || process.ppid);
+  } catch {}
+  process.exit(0);
 } else if (flags.event === 'listen-codex') {
   startCodexListener();
 } else if (flags.event === 'stop') {
@@ -211,10 +219,10 @@ if (flags.event === 'listen') {
   process.exit(0);
 }
 
-/** Claude Code with workers: the router runs from the session's start, not only after its first turn. */
-function startRouter() {
+/** Claude Code or OpenCode with workers: the router runs from the session's start, not only after its first turn. */
+function startRouter(client = 'claude-code', watch = process.ppid) {
   try {
-    spawn(process.execPath, [fileURLToPath(import.meta.url), '--client', 'claude-code', '--event', 'listen', '--watch', String(process.ppid)], {
+    spawn(process.execPath, [fileURLToPath(import.meta.url), '--client', client, '--event', 'listen', '--watch', String(watch)], {
       detached: true,
       stdio: 'ignore',
     }).unref();
@@ -286,6 +294,7 @@ async function collect(client, event, closing = 'Do not loop on wait_for_events;
     // Each conversation has a session of its own: this one (the person's) only routes the mail, in the background.
     if (event !== 'SessionStart') return '';
     if (client === 'claude-code') startRouter();
+    if (client === 'opencode') startRouter(client); // the plugin runs this hook, so the parent is OpenCode
     if (client === 'cursor') {
       // A CLI that can't run would answer every message with a failure: leave them for a chat until it can.
       const problem = cursorProblem();
@@ -377,6 +386,11 @@ async function listen(client, thread, watchPid, onNews) {
     startRouter();
     process.exit(0);
   }
+  // OpenCode's in-window listener (--wake) dies at the next prompt, which would cut a running worker: it hands over too.
+  if (routing && flags.wake) {
+    startRouter(client, owner);
+    process.exit(0);
+  }
   writeLock(client, { owner, listener: process.pid });
   const superseded = () => !alive(owner) || readLock(client)?.listener !== process.pid;
   // Done messages join `shown`, so a replay after a restart skips them.
@@ -396,6 +410,7 @@ async function listen(client, thread, watchPid, onNews) {
     try {
       const config = await freshConfig(client); // the loop outlives an hour-long access token
       const workers = workersFor(client, config);
+      if (workers && flags.wake) { startRouter(client, owner); process.exit(0); } // workers turned on while this in-window listener waited
       if (config && (!synced || (workers?.paused && Date.now() - synced >= 60_000))) {
         synced = Date.now();
         sync.request(config); // never awaited: the router doesn't wait on it

@@ -45,7 +45,7 @@ async function setup({ mcp, session, tool }) {
   function listen(sessionID) {
     stopListening();
     let err = '';
-    const child = spawn('node', [join(bin, 'hub-events.mjs'), '--client', CLIENT, '--event', 'listen', '--watch', String(process.pid)], { stdio: ['ignore', 'ignore', 'pipe'] });
+    const child = spawn('node', [join(bin, 'hub-events.mjs'), '--client', CLIENT, '--event', 'listen', '--wake', '--watch', String(process.pid)], { stdio: ['ignore', 'ignore', 'pipe'] });
     child.stderr.on('data', (d) => (err += d));
     child.on('exit', (code) => {
       if (listener === child) listener = undefined;
@@ -55,6 +55,9 @@ async function setup({ mcp, session, tool }) {
     listener = child;
   }
 
+  // With background sessions on, a router answers messages from now on, whether or not a session is open here.
+  // ponytail: the router starts in OpenCode's process cwd; setup gets no project directory to pass instead.
+  execFile('node', [join(bin, 'hub-events.mjs'), '--client', CLIENT, '--event', 'router', '--watch', String(process.pid)], { timeout: 30_000 }, () => {});
   // The hub's tools, through the same stdio bridge the other plugins use; its `connect` tool signs in and saves the
   // token the listener needs. It replaces a hand-added remote "parly" server, whose OAuth sign-in the listener can't use.
   await mcp.transform((servers) => servers.set('parly', { type: 'local', command: ['node', join(bin, 'hub-mcp.mjs'), '--client', CLIENT] }));
