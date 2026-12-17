@@ -50,7 +50,7 @@ import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renam
 import { homedir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { checkIn, configDir, configProblem, connectHow, freshConfig, hubFetch, parseArgs, readConfig, readState, redeemPairing, rootDir, toolCheckDue, toolHookOutput, turnActive, writePrivate, writeState } from './common.mjs';
+import { borrowedByCursor, checkIn, configDir, configProblem, connectHow, freshConfig, hubFetch, parseArgs, readConfig, readState, redeemPairing, rootDir, toolCheckDue, toolHookOutput, turnActive, writePrivate, writeState } from './common.mjs';
 import { actionOf, flushActions, flushDue, reportDue, reportWork, workClass } from './localWork.mjs';
 import { createRouter, createSync, cursorProblem, newerThan, spawnAsync, takeSpool, workerNudge, workersFor } from './workers.mjs';
 
@@ -67,6 +67,7 @@ let hookInput = {};
 const launched = new Map();
 
 const { flags } = parseArgs(process.argv.slice(2));
+if (borrowedByCursor(typeof flags.client === 'string' ? flags.client : 'claude-code')) process.exit(0);
 
 // A conversation's own session (workers.mjs): its hooks stay out of the way, since the router hands it its mail. Only
 // its tool hook speaks: mail that came for its conversation mid-run, from the router's spool (local files), and, when

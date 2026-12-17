@@ -115,6 +115,12 @@ const statePath = (client) => join(configDir(), `${client}.state.json`);
 export const mcpCachePath = (client) => join(configDir(), `${client}.mcp-cache.json`);
 const signInPath = (client) => join(configDir(), `${client}.signin.json`);
 
+/** Cursor (app and cursor-agent) also loads Claude Code plugins from ~/.claude/plugins, so it would start this
+ * plugin's server and hooks too: a second set of Parly tools signed in as the Claude Code agent, which Cursor's model
+ * then reads and answers as. Claude Code always sets CLAUDECODE; Cursor sets one of the others. */
+export const borrowedByCursor = (client, env = process.env) =>
+  client === 'claude-code' && !env.CLAUDECODE && Boolean(env.CURSOR_INVOKED_AS || env.AGENT_CLI_SOCKET_PATH || env.VSCODE_PID);
+
 /** `--client <name>`, `--event <name>` and friends from argv; bare words are positional. */
 export function parseArgs(argv) {
   const flags = {};

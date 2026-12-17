@@ -21,11 +21,12 @@ import { execFile } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
-import { configMtime, connectHow, freshConfig, mcpCachePath, parseArgs, pluginHeader, readConfig, writePrivate } from './common.mjs';
+import { borrowedByCursor, configMtime, connectHow, freshConfig, mcpCachePath, parseArgs, pluginHeader, readConfig, writePrivate } from './common.mjs';
 import { markRead } from './workers.mjs';
 
 const { flags } = parseArgs(process.argv.slice(2));
 const client = typeof flags.client === 'string' ? flags.client : 'claude-code';
+if (borrowedByCursor(client)) process.exit(0); // Cursor has its own parly-cursor plugin
 const PROTOCOL = '2025-06-18';
 const NOT_CONNECTED = `Not connected to Parly yet. Ask the user for their hub's address (the hub web app's "Connect your agent" page shows it), then use ${connectHow(client)}.`;
 
